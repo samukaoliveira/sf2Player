@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { Worker } = require('worker_threads');
+const touchCalibration = require('./touch-calibration.cjs');
 const {
   QApplication, QMainWindow, QWidget, QBoxLayout, Direction, QLabel,
   QPushButton, QSlider, QCheckBox, QFileDialog, FileMode, Orientation, QComboBox,
@@ -22,14 +23,14 @@ const APP_LOGO_FILE = [
 ].find(file => fs.existsSync(file));
 const DEFAULT_SCENE_NAME = 'Cena inicial';
 const AUDIO_BUFFER_PROFILES = [
-  { id: 'native', label: 'Padrão FluidSynth · 64 × 16', periodSize: 64, periods: 16 },
-  { id: 'low', label: 'Baixa latência · 128 × 3', periodSize: 128, periods: 3 },
-  { id: 'balanced', label: 'Equilibrado · 256 × 4', periodSize: 256, periods: 4 },
-  { id: 'stable', label: 'Estável · 512 × 4', periodSize: 512, periods: 4 },
-  { id: 'safe', label: 'Muito estável · 1024 × 4', periodSize: 1024, periods: 4 },
+    { id: 'native', label: 'Padrão FluidSynth · 64x16', periodSize: 64, periods: 16 },
+    { id: 'low', label: 'Baixa latência · 128x3', periodSize: 128, periods: 3 },
+    { id: 'balanced', label: 'Equilibrado · 256x4', periodSize: 256, periods: 4 },
+    { id: 'stable', label: 'Estável · 512x4', periodSize: 512, periods: 4 },
+    { id: 'safe', label: 'Muito estável · 1024x4', periodSize: 1024, periods: 4 },
   ...[64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 896, 1024]
     .flatMap(periodSize => [2, 3, 4, 6].map(periods => ({
-      id: `${periodSize}x${periods}`, label: `${periodSize} × ${periods}`,
+      id: `${periodSize}x${periods}`, label: `${periodSize}x${periods}`,
       periodSize, periods
     })))
 ];
@@ -107,7 +108,7 @@ function addCompactClose(parentLayout, panel) {
   row.setLayout(rowLayout);
   rowLayout.setContentsMargins(0, 0, 0, 0);
   const close = button('×', () => closeCompactPanel(panel));
-  close.setFixedSize(34, 26);
+  close.setFixedSize(84, 72);
   close.setToolTip('Fechar');
   rowLayout.addStretch(1);
   rowLayout.addWidget(close);
@@ -132,8 +133,8 @@ function keepDialogUntilFinished(dialog) {
 function button(text, handler) {
   const widget = new QPushButton();
   widget.setText(text);
-  widget.setMinimumHeight(38);
-  widget.setInlineStyle('padding: 8px 12px; border: 1px solid #d8dee8; border-radius: 8px; background: #ffffff; color: #1c1e21; font-weight: 600;');
+  widget.setMinimumHeight(COMPACT_UI ? 44 : 38);
+  widget.setInlineStyle(`padding: ${COMPACT_UI ? '10px 14px' : '8px 12px'}; border: 1px solid #d8dee8; border-radius: 8px; background: #ffffff; color: #1c1e21; font-size: ${COMPACT_UI ? 14 : 13}px; font-weight: 600;`);
   if (handler) widget.addEventListener('clicked', handler);
   return widget;
 }
@@ -141,7 +142,44 @@ function setButtonIcon(widget, name, size = 18) {
   const file = path.join(ICON_DIR, `${name}.svg`);
   if (!fs.existsSync(file)) return;
   widget.setIcon(new QIcon(file));
-  widget.setIconSize(new QSize(size, size));
+  const iconSize = Math.round(size * (COMPACT_UI ? 1.5 : 1));
+  widget.setIconSize(new QSize(iconSize, iconSize));
+  if (COMPACT_UI) widget.setMinimumSize(Math.max(widget.minimumWidth(), iconSize * 2), Math.max(widget.minimumHeight(), iconSize * 2));
+}
+const MIDI_SELECT_NAV_CC = 10;
+let activeMidiSelect = null;
+let lastMidiSelectEncoder = null;
+function createMidiNavigableSelect() {
+  const widget = new QComboBox();
+  const activate = () => {
+    activeMidiSelect = widget;
+    lastMidiSelectEncoder = null;
+  };
+  widget.addEventListener(WidgetEventTypes.FocusIn, activate);
+  widget.addEventListener(WidgetEventTypes.MouseButtonPress, activate);
+  return widget;
+}
+function navigateActiveSelectFromMidi(inputId, channel, controller, value) {
+  if (controller !== MIDI_SELECT_NAV_CC || inputId !== defaultMidiInputId) return false;
+  const key = `${inputId}:${channel}`;
+  if (lastMidiSelectEncoder?.key !== key) {
+    lastMidiSelectEncoder = { key, value };
+    return true;
+  }
+  const previous = lastMidiSelectEncoder.value;
+  lastMidiSelectEncoder.value = value;
+  const widget = activeMidiSelect;
+  if (!widget || !widget.isEnabled() || widget.count() < 2 || previous === value) return true;
+  let steps = value - previous;
+  if (steps > 64) steps -= 128;
+  else if (steps < -64) steps += 128;
+  if (!steps) return true;
+  const nextIndex = Math.max(0, Math.min(widget.count() - 1, widget.currentIndex() + steps));
+  if (nextIndex !== widget.currentIndex()) {
+    widget.setCurrentIndex(nextIndex);
+    status.setText(`Opção ${nextIndex + 1} de ${widget.count()} · navegação MIDI CC ${MIDI_SELECT_NAV_CC}.`);
+  }
+  return true;
 }
 function setSlotInstrumentIcon(slot, name = slot.presetName || slot.file) {
   const text = String(name || '').toLowerCase();
@@ -215,7 +253,12 @@ peakLabel.setToolTip('Pico digital antes do volume da saída; LIMITE indica amos
 let compactPeakLabel = null;
 let lastPeakStyle = '';
 let peakLimitUntil = 0;
+let audioPeakAvailable = false;
+let noteLatencyProbeId = 0;
+let pendingNoteLatencyProbe = null;
+const SHOW_NOTE_DISPATCH_STATUS = false;
 function showAudioPeak(message) {
+  audioPeakAvailable = Boolean(message.available);
   const peak = Math.max(0, Math.min(32768, Number(message.peak) || 0));
   if (message.available && Number(message.clipped) > 0) peakLimitUntil = Date.now() + 2000;
   if (!message.available) peakLimitUntil = 0;
@@ -226,7 +269,7 @@ function showAudioPeak(message) {
   for (const widget of [peakLabel, compactPeakLabel]) {
     if (!widget) continue;
     widget.setText(text);
-    if (lastPeakStyle !== color) widget.setInlineStyle(`font-size: ${widget === compactPeakLabel ? 8 : 10}px; font-weight: 700; color: ${color};`);
+    if (lastPeakStyle !== color) widget.setInlineStyle(`font-size: 10px; font-weight: 700; color: ${color};`);
   }
   lastPeakStyle = color;
 }
@@ -331,11 +374,11 @@ midiConnectionLayout.setContentsMargins(12, 8, 12, 8);
 midiConnectionLayout.setSpacing(9);
 midiConnectionPanel.setInlineStyle('background: #ffffff; border: 1px solid #e1e5eb; border-radius: 9px;');
 midiConnectionLayout.addWidget(label('Controlador MIDI', 'font-size: 13px; font-weight: 700; color: #344054;'));
-const midiList = new QComboBox();
+const midiList = createMidiNavigableSelect();
 midiList.setMinimumHeight(36);
 midiList.setMinimumWidth(150);
 midiConnectionLayout.addWidget(midiList, 3);
-const midiRouting = new QComboBox();
+const midiRouting = createMidiNavigableSelect();
 midiRouting.addItem(undefined, 'Controlador: todas as partes');
 midiRouting.addItem(undefined, 'Controlador: canal correspondente');
 midiRouting.setMinimumHeight(36);
@@ -474,7 +517,7 @@ worker.on('online', () => {
   if (output) worker.postMessage({ type: 'audio-device', output });
 });
 armAudioStartupWatchdog();
-const audioDeviceList = new QComboBox();
+const audioDeviceList = createMidiNavigableSelect();
 audioDeviceList.setMinimumHeight(COMPACT_UI ? 32 : 38);
 audioDeviceList.setMinimumWidth(COMPACT_UI ? 120 : 300);
 let audioDevices = [];
@@ -508,7 +551,7 @@ audioDialogScroll.setWidgetResizable(true);
 audioDialogScroll.setMinimumHeight(COMPACT_UI ? 160 : 220);
 audioDialogScroll.setInlineStyle('border: 0; background: transparent;');
 audioDialogLayout.addWidget(audioDialogScroll, 1);
-audioDialogContentLayout.addWidget(label('Selecione a saída, o buffer e o controlador MIDI.', 'font-size: 14px; font-weight: 600; color: #344054;'));
+audioDialogContentLayout.addWidget(label('Toque em uma lista e gire o DATA do Carbon (CC 10) para percorrer as opções.', 'font-size: 14px; font-weight: 600; color: #344054;'));
 const audioDeviceLine = new QWidget();
 const audioDeviceLineLayout = new QBoxLayout(Direction.LeftToRight);
 audioDeviceLine.setLayout(audioDeviceLineLayout);
@@ -527,19 +570,24 @@ audioBufferLine.setLayout(audioBufferLineLayout);
 audioBufferLineLayout.setContentsMargins(0, 0, 0, 0);
 audioBufferLineLayout.setSpacing(8);
 audioBufferLineLayout.addWidget(label('Buffer', 'font-size: 12px; font-weight: 700; color: #475467;'));
-const audioBufferList = new QComboBox();
+const audioBufferList = createMidiNavigableSelect();
 audioBufferList.setMinimumHeight(COMPACT_UI ? 32 : 38);
 AUDIO_BUFFER_PROFILES.forEach(profile => audioBufferList.addItem(undefined, profile.label));
 audioBufferList.setCurrentIndex(Math.max(0, AUDIO_BUFFER_PROFILES.findIndex(profile => profile.id === audioBufferProfileId)));
 audioBufferLineLayout.addWidget(audioBufferList, 1);
 audioDialogContentLayout.addWidget(audioBufferLine);
+let audioBufferApplyTimer = null;
 audioBufferList.addEventListener('currentIndexChanged', index => {
   const profile = AUDIO_BUFFER_PROFILES[index];
   if (!profile || profile.id === audioBufferProfileId) return;
   audioBufferProfileId = profile.id;
-  saveSettings();
-  worker.postMessage({ type: 'audio-buffer-profile', profile });
-  setAudioTestStatus(`Aplicando buffer ${profile.label}; o motor reiniciará e restaurará os timbres.`);
+  clearTimeout(audioBufferApplyTimer);
+  setAudioTestStatus(`Buffer ${profile.label} selecionado; aguardando você parar de girar o DATA...`);
+  audioBufferApplyTimer = setTimeout(() => {
+    audioBufferApplyTimer = null;
+    worker.postMessage({ type: 'audio-buffer-profile', profile });
+    setAudioTestStatus(`Aplicando buffer ${profile.label}; notas recebidas durante a troca serão descartadas.`);
+  }, 850);
 });
 const testAudioButton = button('Teste direto de som · 440 Hz', () => {
   const output = audioDevices[audioDeviceList.currentIndex()];
@@ -550,6 +598,13 @@ const testAudioButton = button('Teste direto de som · 440 Hz', () => {
 setButtonIcon(testAudioButton, 'audio');
 if (COMPACT_UI) testAudioButton.setText('Testar áudio · 440 Hz');
 audioDialogContentLayout.addWidget(testAudioButton);
+if (COMPACT_UI && process.env.SAMNAT_PICORE === '1') {
+  const calibrateTouchButton = button('Calibrar touch', () => {
+    closeCompactPanel(audioDialog);
+    setTimeout(startTouchCalibration, 200);
+  });
+  audioDialogContentLayout.addWidget(calibrateTouchButton);
+}
 audioDialogContentLayout.addWidget(label('Atalhos: volume F11/F12 · brilho F5 (−)/F6 (+) · teclas Fn', 'font-size: 12px; color: #65676b;'));
 const audioDialogStatus = label('Pronto para testar a saída selecionada.', 'font-size: 12px; color: #165dba; padding: 8px 10px; background: #e7f3ff; border: 1px solid #cfe4ff; border-radius: 8px;');
 audioDialogStatus.setWordWrap(true);
@@ -1044,22 +1099,22 @@ function makeCompactSlot(slot) {
   controlsLine.setLayout(rowLine);
   rowLine.setContentsMargins(0, 0, 0, 0);
   rowLine.setSpacing(4);
-  row.setFixedHeight(57);
+  row.setFixedHeight(COMPACT_UI ? 104 : 57);
   rowStack.addWidget(titleLine);
   rowStack.addWidget(controlsLine);
   row.setInlineStyle('background: #ffffff; border: 1px solid #e1e5eb; border-radius: 6px;');
 
-  const channelLabel = label(String(slot.channel + 1), 'min-width: 13px; color: #0866ff; font-size: 12px; font-weight: 700;');
-  channelLabel.setFixedWidth(13);
+  const channelLabel = label(String(slot.channel + 1), `min-width: ${COMPACT_UI ? 18 : 13}px; color: #0866ff; font-size: ${COMPACT_UI ? 15 : 12}px; font-weight: 700;`);
+  channelLabel.setFixedWidth(COMPACT_UI ? 18 : 13);
   titleLayout.addWidget(channelLabel);
   const instrumentIcon = new QLabel();
-  instrumentIcon.setFixedSize(20, 20);
+  instrumentIcon.setFixedSize(COMPACT_UI ? 24 : 20, COMPACT_UI ? 24 : 20);
   instrumentIcon.setScaledContents(true);
   titleLayout.addWidget(instrumentIcon);
-  const name = label('Sem SF2', 'font-size: 12px; color: #344054;');
+  const name = label('Sem SF2', `font-size: ${COMPACT_UI ? 14 : 12}px; color: #344054;`);
   titleLayout.addWidget(name, 1);
-  const volumeLabel = label(`${slot.volume}%`, 'min-width: 30px; color: #344054; font-size: 12px; font-weight: 700;');
-  volumeLabel.setFixedWidth(30);
+  const volumeLabel = label(`${slot.volume}%`, `min-width: ${COMPACT_UI ? 42 : 30}px; color: #344054; font-size: ${COMPACT_UI ? 14 : 12}px; font-weight: 700;`);
+  volumeLabel.setFixedWidth(COMPACT_UI ? 42 : 30);
   rowLine.addWidget(volumeLabel);
   const volumeControl = slider(0, 100, slot.volume, value => {
     if (slot.syncingControls) return;
@@ -1067,27 +1122,27 @@ function makeCompactSlot(slot) {
     volumeLabel.setText(`${value}%`);
     worker.postMessage({ type: 'volume', channel: slot.channel, value });
   });
-  volumeControl.setMinimumWidth(50);
+  volumeControl.setMinimumWidth(COMPACT_UI ? 64 : 50);
   volumeControl.setMaximumWidth(240);
-  volumeControl.setFixedHeight(22);
+  volumeControl.setFixedHeight(COMPACT_UI ? 30 : 22);
   rowLine.addWidget(volumeControl, 1);
   const midiLearn = button('Learn', () => {
     midiLearnChannel = slot.channel;
     status.setText(`MIDI Learn: mova um controle para associar ao volume da parte ${slot.channel + 1}.`);
   });
   setButtonIcon(midiLearn, 'midi', 14);
-  midiLearn.setFixedSize(54, 26);
-  midiLearn.setInlineStyle('padding: 2px 4px; border: 1px solid #d8dee8; border-radius: 6px; background: #ffffff; color: #344054; font-size: 12px; font-weight: 700;');
+  midiLearn.setFixedSize(COMPACT_UI ? 136 : 54, COMPACT_UI ? 68 : 26);
+  midiLearn.setInlineStyle(`padding: 2px 4px; border: 1px solid #d8dee8; border-radius: 6px; background: #ffffff; color: #344054; font-size: ${COMPACT_UI ? 13 : 12}px; font-weight: 700;`);
   midiLearn.setToolTip(`MIDI Learn · volume da parte ${slot.channel + 1}`);
   rowLine.addWidget(midiLearn);
   const settingsButton = button('', () => openSlotSettings());
   setButtonIcon(settingsButton, 'settings', 16);
-  settingsButton.setFixedSize(28, 26);
+  settingsButton.setFixedSize(COMPACT_UI ? 72 : 28, COMPACT_UI ? 68 : 26);
   settingsButton.setToolTip(`Configurações da parte ${slot.channel + 1}`);
   rowLine.addWidget(settingsButton);
   const removeButton = button('', () => removeSlot(slot.channel));
   setButtonIcon(removeButton, 'trash', 16);
-  removeButton.setFixedSize(28, 26);
+  removeButton.setFixedSize(COMPACT_UI ? 72 : 28, COMPACT_UI ? 68 : 26);
   removeButton.setToolTip(`Apagar parte ${slot.channel + 1}`);
   rowLine.addWidget(removeButton);
   rowLayout.addWidget(row);
@@ -1150,7 +1205,7 @@ function makeCompactSlot(slot) {
   });
   presetLine.addWidget(label('Banco', 'font-size: 11px; color: #475467;'));
   presetLine.addWidget(bank);
-  const program = new QComboBox();
+  const program = createMidiNavigableSelect();
   program.addItem(undefined, 'Sem presets');
   program.setEnabled(false);
   program.addEventListener('currentIndexChanged', index => {
@@ -1227,7 +1282,7 @@ function makeCompactSlot(slot) {
   rows[slot.channel] = {
     container: row, name, detailName, instrumentIcon, midiDevice, bank, program, test,
     soundFontProgress, volumeControl, volumeLabel, reverb, chorus, midiLearn,
-    modulation, settingsButton
+    modulation, settingsButton, removeButton
   };
   row.setVisible(true);
 }
@@ -1277,7 +1332,7 @@ function makeSlot(slot) {
     }
   });
   sourceLine.addWidget(bank);
-  const program = new QComboBox();
+  const program = createMidiNavigableSelect();
   program.setMinimumWidth(200);
   program.addItem(undefined, 'Sem presets');
   program.setEnabled(false);
@@ -1466,7 +1521,7 @@ function resizePiano(width = keybed.width()) {
 keybed.addEventListener(WidgetEventTypes.Resize, () => resizePiano(keybed.width()), { afterDefault: true });
 resizePiano(840);
 const slotsToolbar = horizontal(mixerLayout);
-slotCountLabel = label('Instrumentos · 1/8 partes', `font-size: ${COMPACT_UI ? 11 : 16}px; font-weight: 700; color: #344054;`);
+slotCountLabel = label('Instrumentos · 1/8 partes', `font-size: ${COMPACT_UI ? 14 : 16}px; font-weight: 700; color: #344054;`);
 slotsToolbar.addWidget(slotCountLabel);
 slotsToolbar.addStretch(1);
 addSlotButton = button('+ Adicionar slot', addSlot);
@@ -1474,7 +1529,7 @@ setButtonIcon(addSlotButton, 'add');
 if (COMPACT_UI) {
   slotsToolbar.setSpacing(4);
   addSlotButton.setText('+');
-  addSlotButton.setFixedSize(28, 24);
+  addSlotButton.setFixedSize(76, 68);
   addSlotButton.setToolTip('Adicionar parte');
 }
 slotsToolbar.addWidget(addSlotButton);
@@ -1529,7 +1584,7 @@ scenePadArea.setMinimumHeight(240);
 scenePadArea.setInlineStyle('border: 0; background: transparent;');
 scenePanelLayout.addWidget(scenePadArea, 1);
 let scenePadRows = [];
-const sceneList = new QComboBox();
+const sceneList = createMidiNavigableSelect();
 sceneList.setMinimumHeight(36);
 scenePanelLayout.addWidget(sceneList);
 const sceneLoadLine = horizontal(scenePanelLayout);
@@ -1626,7 +1681,7 @@ function openSlotMidiDialog(slot) {
   const choices = [{ id: null, name: 'Padrão · primeiro controlador conectado' }, ...midiPorts
     .filter(port => midiInputs.has(port.id))
     .map(port => ({ id: port.id, name: port.name }))];
-  const selector = new QComboBox();
+  const selector = createMidiNavigableSelect();
   choices.forEach(choice => selector.addItem(undefined, choice.name));
   const selectedIndex = choices.findIndex(choice => choice.id === (slot.controllerId || null));
   selector.setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
@@ -1665,16 +1720,23 @@ function openSlotMidiDialog(slot) {
 function refreshMidi(silent = false) {
   try {
     const previousConnectionCount = midiInputs.size;
+    const previousDefaultInputId = defaultMidiInputId;
     const ports = getMidiPorts();
+    const portsChanged = ports.length !== midiPorts.length || ports.some((port, index) => {
+      const previous = midiPorts[index];
+      return !previous || port.id !== previous.id || port.name !== previous.name || port.index !== previous.index;
+    });
     const availableIds = new Set(ports.map(port => port.id));
     for (const id of [...midiInputs.keys()]) {
       if (!availableIds.has(id)) closeMidiInput(id);
     }
     for (const id of [...midiOpenErrors.keys()]) if (!availableIds.has(id)) midiOpenErrors.delete(id);
     midiPorts = ports;
-    refreshingMidiList = true;
-    midiList.clear();
-    ports.forEach(port => midiList.addItem(undefined, port.name));
+    if (portsChanged) {
+      refreshingMidiList = true;
+      midiList.clear();
+      ports.forEach(port => midiList.addItem(undefined, port.name));
+    }
     for (const port of ports) {
       if (midiInputs.has(port.id)) continue;
       let input = null;
@@ -1701,9 +1763,15 @@ function refreshMidi(silent = false) {
       if (preferred) defaultMidiInputId = preferred.id;
     }
     const defaultIndex = ports.findIndex(port => port.id === defaultMidiInputId);
-    if (defaultIndex >= 0) midiList.setCurrentIndex(defaultIndex);
+    if (defaultIndex >= 0 && midiList.currentIndex() !== defaultIndex) {
+      refreshingMidiList = true;
+      midiList.setCurrentIndex(defaultIndex);
+    }
+    if (portsChanged || defaultMidiInputId !== previousDefaultInputId || midiInputs.size !== previousConnectionCount) {
+      refreshingMidiList = true;
+      updateSlotMidiButtons();
+    }
     refreshingMidiList = false;
-    updateSlotMidiButtons();
     if (!ports.length) {
       if (!silent || previousConnectionCount) status.setText('MIDI pronto; aguardando controlador. Entradas novas conectarão automaticamente.');
       return;
@@ -1803,13 +1871,23 @@ function handleMidiMessage(inputId, bytes) {
     return;
   }
   if (handleSceneMidiEvent(command, midiChannel, note, value, inputId)) return;
+  if (command === 0xb0 && navigateActiveSelectFromMidi(inputId, midiChannel, note, value)) return;
   const channel = midiChannel % CHANNELS;
   const targetSlots = routedSlotsForMidi(inputId, midiChannel);
   const channels = targetSlots.map(slot => slot.channel);
   const visualSource = `midi:${inputId}:${midiChannel}`;
   if (command === 0x90 && value > 0) {
     if (targetSlots.length) setPianoNoteActive(note, visualSource, true);
-    worker.postMessage({ type: 'note-on', source: 'midi', route: 'slots', inputId, channel, channels, note, velocity: value });
+    const latencyProbe = audioPeakAvailable && !pendingNoteLatencyProbe
+      ? { id: String(++noteLatencyProbeId), startedAtNs: process.hrtime.bigint().toString() }
+      : undefined;
+    if (latencyProbe) {
+      const timer = setTimeout(() => {
+        if (pendingNoteLatencyProbe?.id === latencyProbe.id) pendingNoteLatencyProbe = null;
+      }, 3000);
+      pendingNoteLatencyProbe = { id: latencyProbe.id, timer };
+    }
+    worker.postMessage({ type: 'note-on', source: 'midi', route: 'slots', inputId, channel, channels, note, velocity: value, latencyProbe });
   } else if (command === 0x80 || (command === 0x90 && value === 0)) {
     setPianoNoteActive(note, visualSource, false);
     worker.postMessage({ type: 'note-off', source: 'midi', inputId, channel, note });
@@ -1913,13 +1991,13 @@ function refreshScenePads(scenes) {
     rowLayout.setSpacing(5);
     const launch = button(scene.name, () => loadSceneByName(scene.name));
     setButtonIcon(launch, 'play', 16);
-    launch.setMinimumHeight(42);
+    launch.setMinimumHeight(COMPACT_UI ? 84 : 42);
     launch.setInlineStyle('padding: 8px 10px; border: 1px solid #b8c9e2; border-radius: 8px; background: #edf4ff; color: #174ea6; font-weight: 700;');
     const learn = button(midiTriggerLabel(scene.midiTrigger), () => startSceneMidiLearn(scene.name));
     setButtonIcon(learn, 'midi', 14);
     learn.setMinimumWidth(110);
     learn.setMaximumWidth(142);
-    learn.setMinimumHeight(42);
+    learn.setMinimumHeight(COMPACT_UI ? 84 : 42);
     learn.setInlineStyle(scene.midiTrigger
       ? 'padding: 6px 8px; border: 1px solid #c9b6e4; border-radius: 8px; background: #f4edff; color: #6236a0; font-size: 10px; font-weight: 700;'
       : 'padding: 6px 8px; border: 1px solid #d8dee8; border-radius: 8px; background: #ffffff; color: #475467; font-size: 10px; font-weight: 600;');
@@ -2069,6 +2147,130 @@ function deleteScene() {
   scenes.splice(index, 1); writeScenes(scenes); refreshScenes(); status.setText('Cena removida.');
 }
 
+let touchCalibrationActive = false;
+const touchRequestPath = '/tmp/samnat-touch-calibration-request';
+const touchResponsePath = '/tmp/samnat-touch-calibration-response';
+const touchActivePath = '/tmp/samnat-touch-calibration-active';
+
+function startTouchCalibration() {
+  if (touchCalibrationActive) return;
+  const destination = process.env.SAMNAT_TOUCH_CALIBRATION_FILE;
+  const logDir = process.env.SAMNAT_TOUCH_LOG_DIR;
+  if (!fs.existsSync('/tmp/samnat-touch-bridge-ready') || !destination || !logDir) {
+    status.setText('A ponte de touch não está disponível para calibração.'); return;
+  }
+  const width = central.width(), height = central.height();
+  if (width < 200 || height < 200 || !screenSize || width !== screenSize.width() || height !== screenSize.height()) {
+    status.setText('A janela precisa ocupar a tela inteira para calibrar.'); return;
+  }
+  let logFile, bounds;
+  try {
+    const ready = fs.readFileSync('/tmp/samnat-touch-bridge-ready', 'utf8').trim().split(/\s+/).map(Number);
+    if (ready.length !== 5 || !ready.every(Number.isFinite) || ready[1] >= ready[2] || ready[3] >= ready[4])
+      throw new Error('A ponte não informou os limites dos eixos.');
+    bounds = { minX: ready[1], maxX: ready[2], minY: ready[3], maxY: ready[4] };
+    fs.mkdirSync(logDir, { recursive: true });
+    logFile = path.join(logDir, `touch-calibration-${Date.now()}-${process.pid}.jsonl`);
+    fs.writeFileSync(logFile, JSON.stringify({ event: 'start', time: new Date().toISOString(), width, height, bounds }) + '\n', { flag: 'wx' });
+    fs.writeFileSync(touchActivePath, `${process.pid}\n`);
+    if (process.env.SAMNAT_TOUCH_START_MARKER) {
+      try { fs.unlinkSync(process.env.SAMNAT_TOUCH_START_MARKER); } catch (_) { /* optional one-shot marker */ }
+    }
+  } catch (error) { status.setText(`Não foi possível iniciar calibração: ${error.message}`); return; }
+  touchCalibrationActive = true;
+  const panel = new QWidget(central);
+  panel.setGeometry(0, 0, width, height);
+  panel.setInlineStyle('background: #101820; color: #ffffff;');
+  const instructions = new QLabel(panel);
+  instructions.setGeometry(4, 3, width - 8, 36);
+  instructions.setInlineStyle(`background: #101820; color: white; font-size: ${COMPACT_UI ? 16 : 13}px; font-weight: bold;`);
+  const marker = new QLabel(panel);
+  marker.setInlineStyle('background: #ffdc35; border: 3px solid #e62b2b; border-radius: 18px;');
+  panel.show(); panel.raise();
+  // Nine fitting points cover edges and center. Four separate points test the result.
+  const targets = [];
+  for (const fy of [0.16, 0.52, 0.89]) for (const fx of [0.08, 0.5, 0.92])
+    targets.push({ x: Math.round((width - 1) * fx), y: Math.round((height - 1) * fy), phase: 'fit' });
+  for (const [fx, fy] of [[0.27, 0.32], [0.73, 0.32], [0.27, 0.72], [0.73, 0.72]])
+    targets.push({ x: Math.round((width - 1) * fx), y: Math.round((height - 1) * fy), phase: 'validate' });
+  let index = 0, poll = null, blink = null, delay = null, timeout = null, cancelShortcut = null;
+  const samples = [];
+  const log = entry => fs.appendFileSync(logFile, JSON.stringify({ time: new Date().toISOString(), ...entry }) + '\n');
+  const cleanup = () => {
+    clearInterval(poll); clearInterval(blink); clearTimeout(delay); clearTimeout(timeout);
+    for (const file of [touchActivePath, touchRequestPath, touchResponsePath]) { try { fs.unlinkSync(file); } catch (_) {} }
+    if (cancelShortcut) { cancelShortcut.setEnabled(false); cancelShortcut.deleteLater(); }
+    panel.hide(); panel.deleteLater(); touchCalibrationActive = false; window.update();
+  };
+  const fail = message => {
+    try { log({ event: 'cancelled', reason: message }); } catch (_) {}
+    cleanup(); status.setText(`${message} Log: ${logFile}`);
+  };
+  try {
+    cancelShortcut = new QShortcut(window);
+    cancelShortcut.setKey(new QKeySequence('Escape'));
+    cancelShortcut.setContext(ShortcutContext.ApplicationShortcut);
+    cancelShortcut.addEventListener('activated', () => fail('Calibração cancelada.'));
+  } catch (_) { /* A timeout also permits recovery without a keyboard. */ }
+  const finish = () => {
+    try {
+      const fitPoints = samples.filter(p => p.phase === 'fit');
+      const validationPoints = samples.filter(p => p.phase === 'validate');
+      const matrix = touchCalibration.fit(fitPoints);
+      const fitErrors = fitPoints.map(p => touchCalibration.errorPixels(p, matrix, width, height));
+      const validationErrors = validationPoints.map(p => touchCalibration.errorPixels(p, matrix, width, height));
+      const maxFit = Math.max(...fitErrors), maxValidation = Math.max(...validationErrors);
+      log({ event: 'result', matrix, fitErrorsPx: fitErrors, validationErrorsPx: validationErrors, maxFitPx: maxFit, maxValidationPx: maxValidation });
+      if (maxFit > 25 || maxValidation > 30) throw new Error(`Erro alto: ajuste ${maxFit.toFixed(1)} px; teste ${maxValidation.toFixed(1)} px.`);
+      if (fs.existsSync(destination)) fs.copyFileSync(destination, `${logFile}.previous-matrix`);
+      const temporary = `${destination}.tmp-${process.pid}`;
+      try {
+        fs.writeFileSync(temporary, matrix.map(n => n.toFixed(8)).join(',') + '\n');
+        fs.renameSync(temporary, destination);
+      } catch (error) { try { fs.unlinkSync(temporary); } catch (_) {} throw error; }
+      try { fs.writeFileSync('/tmp/samnat-touch-calibration-reload', `${process.pid}\n`); }
+      catch (_) { /* Keep the saved matrix; it will be loaded at next boot. */ }
+      try { log({ event: 'applied', destination }); } catch (_) { /* Matrix was already applied. */ }
+      cleanup(); status.setText(`Touch calibrado; erro máximo de teste ${maxValidation.toFixed(1)} px. Log: ${logFile}`);
+    } catch (error) { fail(`Calibração não aplicada: ${error.message}`); }
+  };
+  const next = () => {
+    if (!touchCalibrationActive) return;
+    if (index === targets.length) { finish(); return; }
+    const target = targets[index];
+    const markerSize = COMPACT_UI ? 48 : 36;
+    marker.setGeometry(target.x - markerSize / 2, target.y - markerSize / 2, markerSize, markerSize);
+    marker.show(); marker.raise();
+    instructions.setText(`Toque no centro e solte  ${index + 1}/${targets.length}   Esc: cancelar`);
+    instructions.raise();
+    let visible = true;
+    blink = setInterval(() => { visible = !visible; marker.setVisible(visible); }, 500);
+    const token = `${process.pid}-${Date.now()}-${index}`;
+    try {
+      try { fs.unlinkSync(touchResponsePath); } catch (_) {}
+      log({ event: 'target', index: index + 1, phase: target.phase, targetXpx: target.x, targetYpx: target.y });
+      fs.writeFileSync(touchRequestPath, token + '\n');
+    } catch (error) { fail(`Falha ao registrar alvo: ${error.message}`); return; }
+    timeout = setTimeout(() => fail('Tempo esgotado aguardando o toque.'), 120000);
+    poll = setInterval(() => {
+      let fields;
+      try { fields = fs.readFileSync(touchResponsePath, 'utf8').trim().split(/\s+/); } catch (_) { return; }
+      if (fields[0] !== token || fields.length !== 6) return;
+      const values = fields.slice(1).map(Number);
+      if (!values.every(Number.isFinite)) { fail('Resposta inválida da ponte de touch.'); return; }
+      clearInterval(poll); clearInterval(blink); clearTimeout(timeout);
+      const [rawX, rawY, deviceX, deviceY, count] = values;
+      const p = { phase: target.phase, rawX, rawY, targetX: target.x * 4095 / (width - 1), targetY: target.y * 4095 / (height - 1) };
+      try { log({ event: 'touch', index: index + 1, phase: target.phase, targetXpx: target.x, targetYpx: target.y, deviceX, deviceY, rawX, rawY, samples: count }); }
+      catch (error) { fail(`Falha ao gravar log: ${error.message}`); return; }
+      samples.push(p); index++; marker.hide();
+      instructions.setText('Toque registrado. Aguarde o próximo ponto...');
+      delay = setTimeout(next, 2000);
+    }, 100);
+  };
+  next();
+}
+
 let compactStatusTimer = null;
 function installCompactUi() {
   picoreStartupLog('interface compacta: preparando MIDI');
@@ -2156,33 +2358,51 @@ function installCompactUi() {
 
   picoreStartupLog('interface compacta: preparando cabeçalho');
   const compactHeader = new QWidget();
-  const compactHeaderLayout = new QBoxLayout(Direction.LeftToRight);
+  const compactHeaderLayout = new QBoxLayout(Direction.TopToBottom);
   compactHeader.setLayout(compactHeaderLayout);
-  compactHeaderLayout.setContentsMargins(4, 1, 4, 1);
-  compactHeaderLayout.setSpacing(4);
-  compactHeader.setFixedHeight(32);
+  compactHeaderLayout.setContentsMargins(4, 3, 4, 3);
+  compactHeaderLayout.setSpacing(3);
+  compactHeader.setFixedHeight(112);
   compactHeader.setInlineStyle('background: #ffffff; border: 1px solid #e1e5eb; border-radius: 7px;');
+  const compactInfoRow = new QWidget();
+  const compactInfoLayout = new QBoxLayout(Direction.LeftToRight);
+  compactInfoRow.setLayout(compactInfoLayout);
+  compactInfoLayout.setContentsMargins(0, 0, 0, 0);
+  compactInfoLayout.setSpacing(4);
   if (APP_LOGO_FILE) {
     const compactLogo = new QLabel();
     compactLogo.setFixedSize(23, 23);
     compactLogo.setScaledContents(true);
     compactLogo.setPixmap(new QIcon(APP_LOGO_FILE).pixmap(23, 23));
-    compactHeaderLayout.addWidget(compactLogo);
+    compactInfoLayout.addWidget(compactLogo);
   }
-  compactHeaderLayout.addWidget(label('SamNat', 'font-size: 12px; font-weight: 700; color: #1c1e21;'));
-  const compactStatus = label(status.text(), 'font-size: 9px; color: #165dba;');
-  compactStatus.setMaximumHeight(24);
-  compactHeaderLayout.addWidget(compactStatus, 1);
+  compactInfoLayout.addWidget(label('SamNat', 'font-size: 14px; font-weight: 700; color: #1c1e21;'));
+  const compactStatus = label(status.text(), 'font-size: 11px; color: #165dba;');
+  compactStatus.setMaximumHeight(32);
+  compactInfoLayout.addWidget(compactStatus, 1);
+  compactUsageLabel = label('', 'font-size: 11px; font-weight: 600; color: #344054;');
+  compactUsageLabel.setMinimumWidth(110);
+  updateCompactUsage();
+  compactInfoLayout.addWidget(compactUsageLabel);
+  compactPeakLabel = label('Pico\n--', 'font-size: 10px; font-weight: 700; color: #667085;');
+  compactPeakLabel.setToolTip('Pico digital antes do volume da saída; LIMITE indica amostras no limite de 16 bits.');
+  compactInfoLayout.addWidget(compactPeakLabel);
+  compactHeaderLayout.addWidget(compactInfoRow);
+  const compactButtonsRow = new QWidget();
+  const compactButtonsLayout = new QBoxLayout(Direction.LeftToRight);
+  compactButtonsRow.setLayout(compactButtonsLayout);
+  compactButtonsLayout.setContentsMargins(0, 0, 0, 0);
+  compactButtonsLayout.setSpacing(4);
   const scenesButton = button('Cenas', () => COMPACT_UI ? showCompactPanel(sceneDialog) : showDialog(sceneDialog));
   setButtonIcon(scenesButton, 'play', 14);
-  scenesButton.setFixedHeight(28);
+  scenesButton.setFixedSize(96, 72);
   scenesButton.setToolTip('Abrir cenas e pads MIDI');
-  compactHeaderLayout.addWidget(scenesButton);
+  compactButtonsLayout.addWidget(scenesButton);
   const connectionsButton = button('', openAudioTestDialog);
   setButtonIcon(connectionsButton, 'settings', 17);
-  connectionsButton.setFixedSize(30, 28);
+  connectionsButton.setFixedSize(68, 72);
   connectionsButton.setToolTip('Saída de áudio, buffer e conexão MIDI');
-  compactHeaderLayout.addWidget(connectionsButton);
+  compactButtonsLayout.addWidget(connectionsButton);
   let virtualKeyboardVisible = false;
   const keyboardButton = button('Teclas', () => {
     virtualKeyboardVisible = !virtualKeyboardVisible;
@@ -2191,21 +2411,22 @@ function installCompactUi() {
     keyboardButton.setToolTip(virtualKeyboardVisible ? 'Mostrar partes' : 'Mostrar teclado virtual');
   });
   setButtonIcon(keyboardButton, 'note', 14);
-  keyboardButton.setFixedHeight(28);
+  keyboardButton.setFixedSize(112, 72);
   keyboardButton.setToolTip('Mostrar teclado virtual de duas oitavas');
-  compactHeaderLayout.addWidget(keyboardButton);
-  compactUsageLabel = label('', 'font-size: 9px; font-weight: 600; color: #344054;');
-  compactUsageLabel.setMinimumWidth(100);
-  updateCompactUsage();
-  compactHeaderLayout.addWidget(compactUsageLabel);
-  compactPeakLabel = label('Pico\n--', 'font-size: 8px; font-weight: 700; color: #667085;');
-  compactPeakLabel.setToolTip('Pico digital antes do volume da saída; LIMITE indica amostras no limite de 16 bits.');
-  compactHeaderLayout.addWidget(compactPeakLabel);
+  compactButtonsLayout.addWidget(keyboardButton);
+  slotsToolbar.removeWidget(addSlotButton);
+  slotsToolbar.removeWidget(slotCountLabel);
+  slotCountLabel.hide();
+  addSlotButton.setFixedSize(68, 72);
+  compactButtonsLayout.addWidget(addSlotButton);
   const compactPowerButton = button('', () => shutdownButton.click());
   setButtonIcon(compactPowerButton, 'power', 17);
-  compactPowerButton.setFixedSize(30, 28);
+  compactPowerButton.setFixedSize(68, 72);
   compactPowerButton.setToolTip('Desligar');
-  compactHeaderLayout.addWidget(compactPowerButton);
+  compactButtonsLayout.addWidget(compactPowerButton);
+  compactButtonsLayout.addStretch(1);
+  compactHeaderLayout.addWidget(compactButtonsRow);
+
 
   header.hide();
   batteryWarningLabel.hide();
@@ -2228,6 +2449,25 @@ worker.on('message', message => {
     showAudioPeak(message);
     return;
   }
+  if (message.type === 'note-latency') {
+    const id = String(message.id);
+    if (pendingNoteLatencyProbe?.id === id) {
+      clearTimeout(pendingNoteLatencyProbe.timer);
+      pendingNoteLatencyProbe = null;
+      const milliseconds = Number(message.latencyNs) / 1e6;
+      if (Number.isFinite(milliseconds) && milliseconds >= 0) {
+        status.setText(`Latência estimada da nota MIDI: ${milliseconds.toFixed(1)} ms até a saída ALSA.`);
+      }
+    }
+    return;
+  }
+  if (message.type === 'note-latency-skipped') {
+    if (pendingNoteLatencyProbe?.id === String(message.id)) {
+      clearTimeout(pendingNoteLatencyProbe.timer);
+      pendingNoteLatencyProbe = null;
+    }
+    return;
+  }
   if (message.type === 'voice-count') {
     voiceCount = message.count;
     voiceLimit = message.limit || voiceLimit;
@@ -2236,7 +2476,8 @@ worker.on('message', message => {
   }
   if (message.type === 'audio-buffer-reverted') {
     const index = AUDIO_BUFFER_PROFILES.findIndex(profile => profile.periodSize === message.periodSize && profile.periods === message.periods);
-    if (index >= 0) {
+    const requestedProfile = selectedAudioBufferProfile();
+    if (index >= 0 && requestedProfile.periodSize === message.periodSize && requestedProfile.periods === message.periods) {
       audioBufferProfileId = AUDIO_BUFFER_PROFILES[index].id;
       audioBufferList.setCurrentIndex(index);
       saveSettings();
@@ -2247,9 +2488,13 @@ worker.on('message', message => {
   if (message.type === 'audio-buffer-applied') {
     const profile = AUDIO_BUFFER_PROFILES.find(item => item.periodSize === message.periodSize && item.periods === message.periods);
     const summary = profile?.label || `${message.periodSize} × ${message.periods}`;
+    const selected = selectedAudioBufferProfile();
+    if (selected.periodSize === message.periodSize && selected.periods === message.periods) saveSettings();
     setAudioTestStatus(message.deferred
       ? `Buffer ${summary} salvo; será usado quando uma saída de áudio abrir.`
-      : `Buffer ${summary} aplicado; FluidSynth e os timbres estão prontos.`);
+      : selected.periodSize === message.periodSize && selected.periods === message.periods
+        ? `Buffer ${summary} aplicado; FluidSynth e os timbres estão prontos.`
+        : `Buffer ${summary} aplicado; preparando a seleção mais recente...`);
   }
   if (message.type === 'audio-test-paused' && pendingAudioTest?.requestId === message.requestId) {
     pendingAudioTest.wasRunning = Boolean(message.wasRunning);
@@ -2286,7 +2531,6 @@ worker.on('message', message => {
   }
   if (message.type === 'audio-stage') {
     audioStartupStage = message.stage;
-    writeAudioWorkerLog(`AUDIO STAGE: ${message.stage}`);
     status.setText(message.stage);
     audioDialogStatus.setText(message.stage);
   }
@@ -2371,6 +2615,7 @@ worker.on('message', message => {
       : `Parte ${message.channel + 1}: ${message.name} carregada · preset ${message.bank}/${message.program} · ${message.presetName}.`);
   }
   if (message.type === 'note-dispatched') {
+    if (!SHOW_NOTE_DISPATCH_STATUS) return;
     const parts = message.channels.map(channel => channel + 1).join(', ');
     status.setText(message.action === 'on' && !message.hasSoundFont
       ? `Nota MIDI ${message.note} chegou ao sintetizador, mas a parte correspondente não tem SF2 carregado.`
@@ -2462,7 +2707,9 @@ if (COMPACT_UI) installCompactUi();
 picoreStartupLog('detectando controladores MIDI');
 refreshMidi();
 picoreStartupLog('abrindo janela');
-midiHotplugTimer = setInterval(() => refreshMidi(true), 2000);
+// A device scan rebuilds native MIDI handles synchronously. Keep it off the
+// short interaction cadence on the small LinuxFB display.
+midiHotplugTimer = setInterval(() => refreshMidi(true), COMPACT_UI ? 10000 : 2000);
 const voiceCountTimer = setInterval(() => worker.postMessage({ type: 'voice-count' }), 5000);
 app.addEventListener('aboutToQuit', () => {
   appClosing = true;
@@ -2471,6 +2718,7 @@ app.addEventListener('aboutToQuit', () => {
   clearInterval(midiHotplugTimer);
   clearInterval(voiceCountTimer);
   clearInterval(compactStatusTimer);
+  clearTimeout(audioBufferApplyTimer);
   if (audioTester) audioTester.kill('SIGTERM');
   closeAllMidiInputs();
   worker.postMessage({ type: 'close' });
@@ -2484,6 +2732,15 @@ if (process.env.SAMNAT_KIOSK === '1') {
   }, 600);
 } else window.show();
 picoreStartupLog('janela exibida; aguardando eventos');
+if (COMPACT_UI && process.env.SAMNAT_PICORE === '1') {
+  const shortcut = new QShortcut(window);
+  shortcut.setKey(new QKeySequence('F8'));
+  shortcut.setContext(ShortcutContext.ApplicationShortcut);
+  shortcut.addEventListener('activated', startTouchCalibration);
+  global.__samnatCalibrationShortcut = shortcut;
+  if (process.env.SAMNAT_TOUCH_START_MARKER && fs.existsSync(process.env.SAMNAT_TOUCH_START_MARKER))
+    setTimeout(startTouchCalibration, 1500);
+}
 // Qode injects Qt's event loop into Node's loop. Calling app.exec() here
 // starts a blocking Qt-only loop, which starves Node timers, Worker messages,
 // and child-process events (including FluidSynth and the direct audio test).

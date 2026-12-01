@@ -14,6 +14,9 @@ if [ -z "$TCE_DIR" ] || [ ! -d "$TCE_DIR" ]; then
 fi
 
 DATA_ROOT="$TCE_DIR/samnat-synth-data"
+export SAMNAT_TOUCH_CALIBRATION_FILE="$DATA_ROOT/touch-calibration"
+export SAMNAT_TOUCH_LOG_DIR="$DATA_ROOT/logs"
+export SAMNAT_TOUCH_START_MARKER="$DATA_ROOT/calibrate-touch-on-boot"
 export HOME="$DATA_ROOT/home"
 export SAMNAT_KIOSK=1
 export SAMNAT_PICORE=1
@@ -120,6 +123,7 @@ if [ -n "$TOUCH_DEVICE" ]; then
 		mknod /dev/uinput c "${dev%:*}" "${dev#*:}" 2>/dev/null || true
 	fi
 	if [ -x /usr/local/bin/samnat-touch-mouse ] && [ -c /dev/uinput ]; then
+		rm -f /tmp/samnat-touch-bridge-ready /tmp/samnat-touch-calibration-active /tmp/samnat-touch-calibration-request /tmp/samnat-touch-calibration-response
 		/usr/local/bin/samnat-touch-mouse "$TOUCH_DEVICE" &
 		touch_bridge_pid=$!
 		sleep 1
@@ -137,8 +141,12 @@ if [ -n "$TOUCH_DEVICE" ]; then
 		export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS="$TOUCH_DEVICE${SAMNAT_TOUCH_PARAMETERS:+:$SAMNAT_TOUCH_PARAMETERS}"
 		echo 'SamNat: uinput ou bridge ausente; usando evdevtouch.'
 	fi
-	# Input diagnostics go to the persistent startup log through the launcher.
-	export QT_LOGGING_RULES="${QT_LOGGING_RULES:+$QT_LOGGING_RULES;}qt.qpa.input=true"
+	# Per-event QPA logging writes every pointer movement to the persistent log
+	# and can make the software-rendered framebuffer UI visibly sluggish.
+	# Enable it only for a deliberate input diagnostic session.
+	if [ "${SAMNAT_QPA_INPUT_DEBUG:-0}" = 1 ]; then
+		export QT_LOGGING_RULES="${QT_LOGGING_RULES:+$QT_LOGGING_RULES;}qt.qpa.input=true"
+	fi
 	echo "SamNat: touchscreen=$TOUCH_DEVICE ($name)"
 else
 	echo 'SamNat: touchscreen ADS7846/XPT2046 não encontrado; dispositivos detectados:'

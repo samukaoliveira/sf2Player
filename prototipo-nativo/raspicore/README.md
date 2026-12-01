@@ -115,3 +115,44 @@ nesse caso o app pode escolher essa saída em vez do HDMI. Os arquivos
 `config.before-samnat-lcd.txt` e `onboot.before-samnat-lcd.lst` preservam a
 configuração anterior. O funcionamento e a calibração do toque precisam ser
 verificados com a tela conectada e alimentação adequada.
+### Calibração do touch por pontos
+
+Na interface compacta, abra as configurações de áudio e MIDI e selecione
+**Calibrar touch**. Com teclado conectado, F8 também inicia o teste depois que
+o aplicativo estiver aberto. Uma tela cobre a interface e mostra 13 pontos:
+toque no centro de cada alvo piscante e solte. O próximo aparece dois segundos
+depois; o alvo permanece até receber um toque válido. Esc cancela; sem toque,
+o teste termina após dois minutos. Os toques durante o teste não acionam os
+controles do aplicativo.
+
+O log JSONL fica em `tce/samnat-synth-data/logs/touch-calibration-*.jsonl` e
+registra o tamanho da tela, limites do dispositivo, posição de cada alvo em
+ pixels, mediana de cada toque no dispositivo, coordenadas normalizadas,
+quantidade de amostras, matriz e erros em pixels. O relógio do piCore pode
+estar incorreto; use o nome e a ordem dos arquivos para distinguir as sessões.
+
+Nove pontos ajustam a matriz e quatro pontos diferentes conferem o resultado.
+Só é aplicada se o maior erro do ajuste não exceder 25 pixels e o maior erro
+de teste não exceder 30 pixels. A matriz anterior é copiada ao lado do log
+antes da troca atômica. Cancelamento, dados insuficientes e erro excessivo
+preservam a calibração anterior. O novo valor é carregado pela ponte sem
+reiniciar. Depois confira também os cantos e a resposta durante o uso.
+
+Para criar a extensão usando o AppDir ARM64 já existente:
+
+```sh
+cd /home/samuka/workspace/sf2Player/prototipo-nativo
+./raspicore/build-picore-app.sh
+```
+
+Com o pendrive montado no Ubuntu, atualize apenas a extensão do SamNat:
+
+```sh
+sudo ./raspicore/install-touch-calibration-usb.sh /media/$USER/piCore64_TCE
+```
+
+Se o toque estiver desalinhado demais para abrir o botão, acrescente
+`--calibrate-on-boot` ao comando. A tela de calibração será aberta uma vez
+após o aplicativo iniciar e o marcador será removido quando o teste começar.
+O instalador preserva uma cópia da extensão anterior; não altera SoundFonts,
+overlay ou matriz de calibração. Ele exige uma instalação SamNat já existente.

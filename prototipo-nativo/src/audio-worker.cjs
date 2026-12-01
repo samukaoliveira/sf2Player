@@ -34,8 +34,47 @@ let shellReadyReject;
 let shellReady = Promise.resolve();
 let shellIsReady = false;
 let messageQueue = Promise.resolve();
+let audioBufferSwitchPending = false;
+let latestAudioBufferProfile = null;
+let audioBufferDrainQueued = false;
 let closing = false;
 let audioTestAssignments = null;
+let latencyWaiters = new Map();
+let latencyResultBuffer = '';
+
+function handleLatencyResultLine(line) {
+  const accepted = line.match(/^A (\d+)$/);
+  const busy = line.match(/^B (\d+)$/);
+  const measured = line.match(/^L (\d+) (\d+)$/);
+  if (accepted || busy) {
+    const id = (accepted || busy)[1];
+    const waiter = latencyWaiters.get(id);
+    if (waiter) {
+      latencyWaiters.delete(id);
+      clearTimeout(waiter.timer);
+      waiter.resolve(Boolean(accepted));
+    }
+  } else if (measured) {
+    parentPort.postMessage({ type: 'note-latency', id: measured[1], latencyNs: measured[2] });
+  }
+}
+
+function armLatencyProbe(probe, child) {
+  if (!probe || !child?.stdio?.[4]?.writable) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const id = String(probe.id);
+    const timer = setTimeout(() => { latencyWaiters.delete(id); resolve(false); }, 500);
+    latencyWaiters.set(id, { resolve, timer });
+    child.stdio[4].write(`${id} ${probe.startedAtNs}\n`, error => {
+      if (error && latencyWaiters.has(id)) {
+        const waiter = latencyWaiters.get(id);
+        latencyWaiters.delete(id);
+        clearTimeout(waiter.timer);
+        waiter.resolve(false);
+      }
+    });
+  });
+}
 
 parentPort.postMessage({ type: 'audio-stage', stage: 'Preparando FluidSynth nativo...' });
 
@@ -228,13 +267,15 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
     args.push('-o', 'audio.sample-format=16bits');
     childEnv.LD_PRELOAD = [meterLibrary, childEnv.LD_PRELOAD].filter(Boolean).join(':');
     childEnv.SAMNAT_METER_FD = '3';
+    childEnv.SAMNAT_LATENCY_CONTROL_FD = '4';
+    childEnv.SAMNAT_LATENCY_RESULT_FD = '5';
   }
   parentPort.postMessage({ type: 'audio-peak', available: false });
   if (childEnv.SAMNAT_AUDIO_LIB_DIR) {
     childEnv.LD_LIBRARY_PATH = [childEnv.SAMNAT_AUDIO_LIB_DIR, childEnv.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter);
   }
   const child = spawn('fluidsynth', args, {
-    stdio: meterEnabled ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
+    stdio: meterEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
     env: childEnv
   });
   fluidsynth = child;
@@ -251,6 +292,15 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
       }
     });
     child.stdio[3].on('error', () => parentPort.postMessage({ type: 'audio-peak', available: false }));
+    child.stdio[5].on('data', chunk => {
+      latencyResultBuffer = (latencyResultBuffer + chunk.toString()).slice(-4096);
+      let newline;
+      while ((newline = latencyResultBuffer.indexOf('\n')) !== -1) {
+        handleLatencyResultLine(latencyResultBuffer.slice(0, newline));
+        latencyResultBuffer = latencyResultBuffer.slice(newline + 1);
+      }
+    });
+    child.stdio[5].on('error', () => {});
   }
   parentPort.postMessage({
     type: 'audio-stage',
@@ -429,7 +479,10 @@ async function selectAudioBufferProfile(profile) {
   if (!allowedSizes.includes(periodSize) || ![2, 3, 4, 6, 16].includes(periods)) {
     throw new Error('Configuração de buffer de áudio inválida.');
   }
-  if (periodSize === audioBufferSettings.periodSize && periods === audioBufferSettings.periods) return;
+  if (periodSize === audioBufferSettings.periodSize && periods === audioBufferSettings.periods) {
+    parentPort.postMessage({ type: 'audio-buffer-applied', periodSize, periods, unchanged: true });
+    return;
+  }
 
   const previousSettings = audioBufferSettings;
   const target = audioDevice;
@@ -475,6 +528,7 @@ async function selectAudioBufferProfile(profile) {
 }
 
 async function handleMessage(message) {
+  if (message.type === 'midi-notes-batch' && audioBufferSwitchPending) return;
   try {
     if (message.type === 'voice-count') {
       if (!fluidsynth || !shellIsReady) {
@@ -529,8 +583,19 @@ async function handleMessage(message) {
       await selectAudioDevice(message.output);
       return;
     }
-    if (message.type === 'audio-buffer-profile') {
-      await selectAudioBufferProfile(message.profile);
+    if (message.type === 'audio-buffer-profile-drain') {
+      while (latestAudioBufferProfile) {
+        const profile = latestAudioBufferProfile;
+        latestAudioBufferProfile = null;
+        try {
+          await selectAudioBufferProfile(profile);
+        } catch (error) {
+          parentPort.postMessage({ type: 'error', operation: 'audio-buffer-profile', message: error.message });
+        }
+      }
+      audioBufferSwitchPending = false;
+      audioBufferDrainQueued = false;
+      parentPort.postMessage({ type: 'audio-buffer-switch-finished' });
       return;
     }
     if (message.type === 'load-soundfont') {
@@ -562,6 +627,14 @@ async function handleMessage(message) {
           if (noteMessage.source === 'midi') activeMidiNotes.delete(midiKey);
           dispatched.push({ type: 'note-dispatched', action: 'off', note: noteMessage.note, channels });
         }
+      }
+      const probeEvent = message.events.find(event => event.type === 'note-on' && event.latencyProbe);
+      const dispatchedProbe = probeEvent && dispatched.find(event => event.action === 'on' && event.note === probeEvent.note);
+      if (probeEvent && dispatchedProbe?.hasSoundFont) {
+        const accepted = await armLatencyProbe(probeEvent.latencyProbe, fluidsynth);
+        if (!accepted) parentPort.postMessage({ type: 'note-latency-skipped', id: String(probeEvent.latencyProbe.id) });
+      } else if (probeEvent) {
+        parentPort.postMessage({ type: 'note-latency-skipped', id: String(probeEvent.latencyProbe.id) });
       }
       await sendMidiBatch(commands);
       dispatched.forEach(event => parentPort.postMessage(event));
@@ -684,6 +757,17 @@ async function handleMessage(message) {
 let voiceCountQueued = false;
 let pendingNotes = [];
 let noteFlushScheduled = false;
+function requestAudioBufferProfile(profile) {
+  latestAudioBufferProfile = profile;
+  audioBufferSwitchPending = true;
+  pendingNotes = [];
+  noteFlushScheduled = false;
+  activeKeyboardNotes.clear();
+  activeMidiNotes.clear();
+  if (audioBufferDrainQueued) return;
+  audioBufferDrainQueued = true;
+  enqueueMessage({ type: 'audio-buffer-profile-drain' });
+}
 function enqueueMessage(message) {
   if (message.type === 'voice-count') {
     if (voiceCountQueued) return;
@@ -701,7 +785,12 @@ function flushPendingNotes() {
   enqueueMessage({ type: 'midi-notes-batch', events });
 }
 parentPort.on('message', message => {
+  if (message.type === 'audio-buffer-profile') {
+    requestAudioBufferProfile(message.profile);
+    return;
+  }
   if (message.type === 'note-on' || message.type === 'note-off') {
+    if (audioBufferSwitchPending) return;
     pendingNotes.push(message);
     if (!noteFlushScheduled) {
       noteFlushScheduled = true;

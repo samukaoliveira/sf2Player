@@ -34,6 +34,8 @@ let shellReadyReject;
 let shellReady = Promise.resolve();
 let shellIsReady = false;
 let messageQueue = Promise.resolve();
+const pendingVolumeUpdates = new Map();
+let volumeFlushTimer = null;
 let audioBufferSwitchPending = false;
 let latestAudioBufferProfile = null;
 let audioBufferDrainQueued = false;
@@ -256,7 +258,7 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
     '-n', '-K', '16', '-r', String(SAMPLE_RATE), '-g', String(SYNTH_MASTER_GAIN), '-C', '0', '-R', '0',
     '-z', String(bufferSettings.periodSize), '-c', String(bufferSettings.periods),
     '-o', `synth.polyphony=${SYNTH_POLYPHONY}`,
-    '-o', 'synth.cpu-cores=3',
+    '-o', 'synth.cpu-cores=4',
     '-o', 'synth.reverb.active=0',
     '-o', 'synth.chorus.active=0'
   ];
@@ -681,6 +683,19 @@ async function handleMessage(message) {
       if (fluidsynth) await sendMidi('cc', message.channel, 7, Math.round(value * 127 / 100));
       return;
     }
+    if (message.type === 'volume-batch') {
+      const commands = [];
+      for (const update of message.updates) {
+        const value = Math.max(0, Math.min(100, Number(update.value)));
+        if (!Number.isInteger(update.channel) || update.channel < 0 || update.channel >= CHANNELS || !Number.isFinite(value)) {
+          throw new Error('Valor ou canal de volume inválido.');
+        }
+        channelVolumes.set(update.channel, value);
+        commands.push(`cc ${update.channel} 7 ${Math.round(value * 127 / 100)}`);
+      }
+      if (fluidsynth) await sendMidiBatch(commands);
+      return;
+    }
     if (message.type === 'effects' && fluidsynth) {
       await sendMidi('cc', message.channel, 91, Math.round(message.reverb * 127 / 100));
       await sendMidi('cc', message.channel, 93, Math.round(message.chorus * 127 / 100));
@@ -784,6 +799,18 @@ function flushPendingNotes() {
   pendingNotes = [];
   enqueueMessage({ type: 'midi-notes-batch', events });
 }
+function queueVolumeUpdate(message) {
+  pendingVolumeUpdates.set(message.channel, message.value);
+  if (volumeFlushTimer) return;
+  // Slider movement can generate many values in a short time. Keep only the
+  // latest value for each part and send a bounded batch to FluidSynth.
+  volumeFlushTimer = setTimeout(() => {
+    volumeFlushTimer = null;
+    const updates = [...pendingVolumeUpdates].map(([channel, value]) => ({ channel, value }));
+    pendingVolumeUpdates.clear();
+    if (updates.length) enqueueMessage({ type: 'volume-batch', updates });
+  }, 16);
+}
 parentPort.on('message', message => {
   if (message.type === 'audio-buffer-profile') {
     requestAudioBufferProfile(message.profile);
@@ -796,6 +823,10 @@ parentPort.on('message', message => {
       noteFlushScheduled = true;
       setImmediate(flushPendingNotes);
     }
+    return;
+  }
+  if (message.type === 'volume') {
+    queueVolumeUpdate(message);
     return;
   }
   flushPendingNotes();

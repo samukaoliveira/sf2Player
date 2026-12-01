@@ -11,7 +11,7 @@ awk '
   /^# END SAMNAT PI3 CLOCK$/ { skip=0; next }
   !skip { print }
 ' "$config" > "$tmp"
-printf '\n# BEGIN SAMNAT PI3 CLOCK\n[pi3]\narm_boost=0\narm_freq=1200\n[all]\n# END SAMNAT PI3 CLOCK\n' >> "$tmp"
+printf '\n# BEGIN SAMNAT PI3 CLOCK\n[pi3]\narm_boost=0\narm_freq=1300\n[all]\n# END SAMNAT PI3 CLOCK\n' >> "$tmp"
 mv "$tmp" "$config"
 sync
-echo 'Clock ARM máximo configurado em 1200 MHz para o Pi 3. Backup: config.before-samnat-clock.txt'
+echo 'Clock ARM máximo configurado em 1300 MHz para o Pi 3. Backup: config.before-samnat-clock.txt'

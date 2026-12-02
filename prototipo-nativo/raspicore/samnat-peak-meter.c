@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -19,6 +20,8 @@ static pcm_writei_fn real_writei;
 static pcm_delay_fn real_delay;
 static _Atomic unsigned int peak_sample;
 static _Atomic unsigned int saturated_samples;
+static _Atomic int peak_reporting_enabled;
+static _Atomic int latency_monitor_enabled;
 static _Atomic unsigned long long probe_id;
 static _Atomic unsigned long long probe_started_ns;
 static _Atomic int probe_armed;
@@ -52,9 +55,21 @@ static void *read_latency_requests(void *unused) {
     for (ssize_t i = 0; i < count; ++i) {
       if (chunk[i] != '\n' && used + 1 < sizeof(input)) { input[used++] = chunk[i]; continue; }
       input[used] = '\0';
+      if (strcmp(input, "ON") == 0) {
+        atomic_store_explicit(&latency_monitor_enabled, 1, memory_order_release);
+        used = 0;
+        continue;
+      }
+      if (strcmp(input, "OFF") == 0) {
+        atomic_store_explicit(&latency_monitor_enabled, 0, memory_order_release);
+        atomic_store_explicit(&probe_armed, 0, memory_order_release);
+        used = 0;
+        continue;
+      }
       unsigned long long id = 0, started = 0;
       char extra = '\0';
-      if (sscanf(input, "%llu %llu %c", &id, &started, &extra) == 2 && id && started) {
+      if (atomic_load_explicit(&latency_monitor_enabled, memory_order_acquire) &&
+          sscanf(input, "%llu %llu %c", &id, &started, &extra) == 2 && id && started) {
         unsigned long long now = monotonic_ns();
         unsigned long long last = atomic_load_explicit(&last_active_ns, memory_order_relaxed);
         int expected = 0;
@@ -97,17 +112,21 @@ __attribute__((constructor)) static void initialize_meter(void) {
   const char *fd_text = getenv("SAMNAT_METER_FD");
   if (!real_writei || !fd_text) return;
   char *end = NULL;
+  pthread_t thread;
   long fd = strtol(fd_text, &end, 10);
   if (!end || *end || fd < 3 || fd > 1024) return;
   meter_fd = (int)fd;
   int flags = fcntl(meter_fd, F_GETFL);
   if (flags < 0 || fcntl(meter_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
     meter_fd = -1;
-    return;
   }
-  pthread_t thread;
-  if (pthread_create(&thread, NULL, report_peaks, NULL) == 0) pthread_detach(thread);
-  else meter_fd = -1;
+  const char *peak_report_text = getenv("SAMNAT_PEAK_REPORT");
+  if (meter_fd >= 0 && (!peak_report_text || peak_report_text[0] != '0')) {
+    if (pthread_create(&thread, NULL, report_peaks, NULL) == 0) {
+      pthread_detach(thread);
+      atomic_store(&peak_reporting_enabled, 1);
+    } else meter_fd = -1;
+  }
   const char *control_text = getenv("SAMNAT_LATENCY_CONTROL_FD");
   const char *result_text = getenv("SAMNAT_LATENCY_RESULT_FD");
   if (control_text && result_text) {
@@ -126,21 +145,25 @@ __attribute__((constructor)) static void initialize_meter(void) {
 
 long snd_pcm_writei(void *pcm, const void *buffer, unsigned long frames) {
   if (!real_writei) { errno = ENOSYS; return -ENOSYS; }
-  if (atomic_load_explicit(&probe_armed, memory_order_relaxed) == 1) {
+  int latency_enabled = atomic_load_explicit(&latency_monitor_enabled, memory_order_relaxed);
+  if (latency_enabled && atomic_load_explicit(&probe_armed, memory_order_relaxed) == 1) {
     unsigned long long started = atomic_load_explicit(&probe_started_ns, memory_order_relaxed);
     if (monotonic_ns() - started > 2500000000ULL) {
       int expected = 1;
       atomic_compare_exchange_strong(&probe_armed, &expected, 0);
     }
   }
-  if (meter_fd >= 0 && buffer) {
+  if (buffer && (latency_enabled || atomic_load_explicit(&peak_reporting_enabled, memory_order_relaxed))) {
     const int16_t *samples = buffer;
     unsigned int peak = 0, clipped = 0;
+    int report_peak = atomic_load_explicit(&peak_reporting_enabled, memory_order_relaxed);
     for (unsigned long i = 0; i < frames * 2; ++i) {
       int value = samples[i];
       unsigned int magnitude = (unsigned int)(value < 0 ? -value : value);
-      if (magnitude > peak) peak = magnitude;
-      if (magnitude >= 32767) ++clipped;
+      if (report_peak) {
+        if (magnitude > peak) peak = magnitude;
+        if (magnitude >= 32767) ++clipped;
+      }
       if (magnitude > 512) {
         unsigned long long now = monotonic_ns();
         atomic_store_explicit(&last_active_ns, now, memory_order_relaxed);
@@ -160,10 +183,12 @@ long snd_pcm_writei(void *pcm, const void *buffer, unsigned long frames) {
         }
       }
     }
-    unsigned int previous = atomic_load_explicit(&peak_sample, memory_order_relaxed);
-    while (peak > previous && !atomic_compare_exchange_weak_explicit(
-      &peak_sample, &previous, peak, memory_order_relaxed, memory_order_relaxed)) {}
-    if (clipped) atomic_fetch_add_explicit(&saturated_samples, clipped, memory_order_relaxed);
+    if (report_peak) {
+      unsigned int previous = atomic_load_explicit(&peak_sample, memory_order_relaxed);
+      while (peak > previous && !atomic_compare_exchange_weak_explicit(
+        &peak_sample, &previous, peak, memory_order_relaxed, memory_order_relaxed)) {}
+      if (clipped) atomic_fetch_add_explicit(&saturated_samples, clipped, memory_order_relaxed);
+    }
   }
   return real_writei(pcm, buffer, frames);
 }

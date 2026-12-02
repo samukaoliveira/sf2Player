@@ -85,6 +85,8 @@ echo "Montando extensão piCore a partir do AppDir ARM64..."
 install -m 0644 "$PROJECT_ROOT/src/index.js" "$ROOTFS/opt/samnat-synth/dist/index.js"
 install -m 0644 "$PROJECT_ROOT/src/audio-worker.cjs" "$ROOTFS/opt/samnat-synth/dist/audio-worker.cjs"
 install -m 0644 "$PROJECT_ROOT/src/touch-calibration.cjs" "$ROOTFS/opt/samnat-synth/dist/touch-calibration.cjs"
+mkdir -p "$ROOTFS/opt/samnat-synth/dist/icons"
+cp -a "$PROJECT_ROOT/src/icons/." "$ROOTFS/opt/samnat-synth/dist/icons/"
 
 	command -v convert >/dev/null || { echo 'ImageMagick (convert) é necessário para preparar o logo do boot.' >&2; exit 1; }
 	mkdir -p "$ROOTFS/opt/samnat-synth/share/samnat" "$ROOTFS/usr/local/bin"

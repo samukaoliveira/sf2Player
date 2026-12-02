@@ -1,7 +1,9 @@
 #include <errno.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +28,28 @@ static int median(const int *values, int count) {
         sorted[j] = values[i];
     }
     return sorted[count / 2];
+}
+static int parse_calibration(const char *text, double *coefficients) {
+    int count = 0;
+    const char *cursor = text;
+    while (count < 12) {
+        char *end = NULL;
+        errno = 0;
+        double value = strtod(cursor, &end);
+        if (end == cursor || errno || !isfinite(value)) break;
+        coefficients[count++] = value;
+        cursor = end;
+        if (*cursor != ',') break;
+        cursor++;
+    }
+    while (isspace((unsigned char)*cursor)) cursor++;
+    return (*cursor == '\0' && (count == 6 || count == 12)) ? count : 0;
+}
+static double map_axis(const double *coefficients, int polynomial, int nx, int ny) {
+    if (!polynomial) return coefficients[0] * nx + coefficients[1] * ny + coefficients[2];
+    double x = nx / 4095.0, y = ny / 4095.0;
+    return coefficients[0] * x * x + coefficients[1] * y * y + coefficients[2] * x * y
+        + coefficients[3] * x + coefficients[4] * y + coefficients[5];
 }
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
@@ -52,11 +76,15 @@ int main(int argc, char **argv) {
     unsigned long touchStarted = 0, touchEnded = 0, missingPosition = 0, droppedEvents = 0;
     int resyncing = 0;
     char touchToken[80] = {0};
-    double a=1, b=0, c=0, d=0, e=1, f=0;
+    int calibrationTouch = 0;
+    double calibration[12] = {1, 0, 0, 0, 1, 0};
+    int calibrationCount = 6;
     const char *matrix = getenv("SAMNAT_TOUCH_MATRIX");
-    if (matrix && sscanf(matrix, "%lf,%lf,%lf,%lf,%lf,%lf", &a,&b,&c,&d,&e,&f) != 6) {
+    if (matrix && (calibrationCount = parse_calibration(matrix, calibration)) == 0) {
         fprintf(stderr, "SamNat: matriz de calibração inválida; usando padrão\n");
-        a=1; b=0; c=0; d=0; e=1; f=0;
+        calibration[0]=1; calibration[1]=0; calibration[2]=0;
+        calibration[3]=0; calibration[4]=1; calibration[5]=0;
+        calibrationCount=6;
     }
     struct input_event ev;
     while (read(in, &ev, sizeof(ev)) == sizeof(ev)) {
@@ -74,8 +102,32 @@ int main(int argc, char **argv) {
                 touchStarted++;
                 sampleCount = 0; sampleNext = 0;
                 touchToken[0] = '\0';
-                FILE *request = fopen("/tmp/samnat-touch-calibration-request", "r");
-                if (request) { if (fscanf(request, "%79s", touchToken) != 1) touchToken[0] = '\0'; fclose(request); }
+                calibrationTouch = access("/tmp/samnat-touch-calibration-active", F_OK) == 0;
+                if (calibrationTouch) {
+                    FILE *request = fopen("/tmp/samnat-touch-calibration-request", "r");
+                    if (request) { if (fscanf(request, "%79s", touchToken) != 1) touchToken[0] = '\0'; fclose(request); }
+                } else {
+                    const char *reloadMarker = "/tmp/samnat-touch-calibration-reload";
+                    if (access(reloadMarker, F_OK) == 0) {
+                        unlink(reloadMarker);
+                        const char *calibrationFile = getenv("SAMNAT_TOUCH_CALIBRATION_FILE");
+                        if (calibrationFile) {
+                            FILE *calibrationFileHandle = fopen(calibrationFile, "r");
+                            if (calibrationFileHandle) {
+                                char calibrationText[512];
+                                if (fgets(calibrationText, sizeof(calibrationText), calibrationFileHandle)) {
+                                    double updated[12] = {0};
+                                    int updatedCount = parse_calibration(calibrationText, updated);
+                                    if (updatedCount) {
+                                        memcpy(calibration, updated, sizeof(calibration));
+                                        calibrationCount = updatedCount;
+                                    }
+                                }
+                                fclose(calibrationFileHandle);
+                            }
+                        }
+                    }
+                }
                 /* A new touch can reuse an unchanged axis, so the kernel may
                  * omit its ABS event. Read both current values as fallback. */
                 struct input_absinfo currentX, currentY;
@@ -115,7 +167,7 @@ int main(int argc, char **argv) {
             int filteredX = median(samplesX, sampleCount), filteredY = median(samplesY, sampleCount);
             int nx = normalize(filteredX, &x), ny = normalize(filteredY, &y);
             const char *requestPath = "/tmp/samnat-touch-calibration-request";
-            if (access("/tmp/samnat-touch-calibration-active", F_OK) == 0) {
+            if (calibrationTouch) {
                 FILE *request = fopen(requestPath, "r");
                 char token[80] = {0};
                 int valid = request && fscanf(request, "%79s", token) == 1;
@@ -135,36 +187,19 @@ int main(int argc, char **argv) {
                     sampleCount = 0;
                 }
                 changed = 0; positionChanged = 0;
+                if (!down) calibrationTouch = 0;
                 continue;
             }
-            /* Calibration lives on the USB data partition. Reload it only
-             * after the app drops a RAM-backed marker, never on every touch. */
-            const char *reloadMarker = "/tmp/samnat-touch-calibration-reload";
-            if (access(reloadMarker, F_OK) == 0) {
-                unlink(reloadMarker);
-                const char *calibrationFile = getenv("SAMNAT_TOUCH_CALIBRATION_FILE");
-                if (calibrationFile) {
-                    FILE *calibration = fopen(calibrationFile, "r");
-                    if (calibration) {
-                        double aa,bb,cc,dd,ee,ff;
-                        if (fscanf(calibration, "%lf,%lf,%lf,%lf,%lf,%lf", &aa,&bb,&cc,&dd,&ee,&ff) == 6) {
-                            a=aa; b=bb; c=cc; d=dd; e=ee; f=ff;
-                        }
-                        fclose(calibration);
-                    }
-                }
-            }
-            double ox = a * nx + b * ny + c, oy = d * nx + e * ny + f;
+            int polynomial = calibrationCount == 12;
+            double ox = map_axis(calibration, polynomial, nx, ny);
+            double oy = map_axis(calibration + (polynomial ? 6 : 3), polynomial, nx, ny);
             int px = ox < 0 ? 0 : ox > 4095 ? 4095 : (int)ox;
             int py = oy < 0 ? 0 : oy > 4095 ? 4095 : (int)oy;
             emit(out, EV_ABS, ABS_X, px); emit(out, EV_ABS, ABS_Y, py);
             if (down && !emittedDown) { emit(out, EV_KEY, BTN_LEFT, 1); emittedDown = 1; }
             if (!down && emittedDown) { emit(out, EV_KEY, BTN_LEFT, 0); emittedDown = 0; }
             emit(out, EV_SYN, SYN_REPORT, 0);
-            if (!down) {
-                fprintf(stderr, "SamNat: touch filtrado x=%d y=%d amostras=%d\n", filteredX, filteredY, sampleCount);
-                sampleCount = 0;
-            }
+            if (!down) sampleCount = 0;
             changed = 0; positionChanged = 0;
         }
     }

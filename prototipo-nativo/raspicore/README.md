@@ -117,8 +117,8 @@ configuração anterior. O funcionamento e a calibração do toque precisam ser
 verificados com a tela conectada e alimentação adequada.
 ### Calibração do touch por pontos
 
-Na interface compacta, abra as configurações de áudio e MIDI e selecione
-**Calibrar touch**. Com teclado conectado, F8 também inicia o teste depois que
+Na interface compacta, abra Configurações e selecione
+**Calibração da tela touch**. Com teclado conectado, F8 também inicia o teste depois que
 o aplicativo estiver aberto. Uma tela cobre a interface e mostra 13 pontos:
 toque no centro de cada alvo piscante e solte. O próximo aparece dois segundos
 depois; o alvo permanece até receber um toque válido. Esc cancela; sem toque,
@@ -131,12 +131,15 @@ registra o tamanho da tela, limites do dispositivo, posição de cada alvo em
 quantidade de amostras, matriz e erros em pixels. O relógio do piCore pode
 estar incorreto; use o nome e a ordem dos arquivos para distinguir as sessões.
 
-Nove pontos ajustam a matriz e quatro pontos diferentes conferem o resultado.
-Só é aplicada se o maior erro do ajuste não exceder 25 pixels e o maior erro
-de teste não exceder 30 pixels. A matriz anterior é copiada ao lado do log
-antes da troca atômica. Cancelamento, dados insuficientes e erro excessivo
-preservam a calibração anterior. O novo valor é carregado pela ponte sem
-reiniciar. Depois confira também os cantos e a resposta durante o uso.
+Nove pontos ajustam o mapeamento e quatro pontos diferentes conferem o
+resultado. Para telas com resposta curva, o ajuste usa um modelo quadrático;
+quando os dados forem quase lineares, mantém o modelo afim. Só aplica se o
+maior erro dos pontos de ajuste não exceder 45 pixels e o maior erro de teste
+não exceder 30 pixels. A matriz anterior é copiada ao lado do log antes da
+troca atômica. Cancelamento, dados insuficientes e erro excessivo preservam a
+calibração anterior. Matrizes antigas de seis coeficientes continuam aceitas.
+O novo valor é carregado pela ponte sem reiniciar. Depois confira também os
+cantos e a resposta durante o uso.
 
 Para criar a extensão usando o AppDir ARM64 já existente:
 

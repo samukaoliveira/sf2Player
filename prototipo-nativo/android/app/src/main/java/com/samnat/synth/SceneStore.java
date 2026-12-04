@@ -10,17 +10,37 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class SceneStore {
-    static final int MAX_SLOTS = 8;
+    static final int MAX_SLOTS = 6;
     private static final String PREFS = "samnat-scenes-v1";
     private static final String SCENES = "scenes";
     private final SharedPreferences preferences;
 
     SceneStore(Context context) {
         preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        if (read().isEmpty()) {
-            List<SynthScene> scenes = new ArrayList<>();
+        List<SynthScene> scenes = read();
+        if (scenes.isEmpty()) {
+            scenes = new ArrayList<>();
             scenes.add(defaultScene());
             write(scenes);
+        } else {
+            boolean migrated = false;
+            boolean hasCurrentDefault = false;
+            for (SynthScene scene : scenes) {
+                if ("Inicial · 6 timbres".equals(scene.name)) hasCurrentDefault = true;
+            }
+            for (int i = scenes.size() - 1; i >= 0; i--) {
+                SynthScene scene = scenes.get(i);
+                if ("Inicial · 8 timbres".equals(scene.name)) {
+                    if (hasCurrentDefault) {
+                        scenes.remove(i);
+                    } else {
+                        scene.name = "Inicial · 6 timbres";
+                        while (scene.slots.size() > MAX_SLOTS) scene.slots.remove(scene.slots.size() - 1);
+                    }
+                    migrated = true;
+                }
+            }
+            if (migrated) write(scenes);
         }
     }
 
@@ -90,16 +110,14 @@ final class SceneStore {
     }
 
     static SynthScene defaultScene() {
-        SynthScene scene = new SynthScene("Inicial · 8 timbres");
+        SynthScene scene = new SynthScene("Inicial · 6 timbres");
         String[][] defaults = {
             {"Pianos/k-pc88.sf2", "0", "0"},
             {"Pads/General_Montage_Pads_Warm.sf2", "0", "89"},
             {"Strings e Brass/General_Montage_Strings_Section.sf2", "0", "48"},
             {"Organs/General_Montage_Organs_Drawbar.sf2", "0", "16"},
             {"Pianos/General_Montage_DX7.sf2", "0", "5"},
-            {"Synths/General_Montage_Leads.sf2", "0", "81"},
-            {"General_Montage_Bells.sf2", "0", "6"},
-            {"Bells e FX/General_Montage_FX.sf2", "0", "96"}
+            {"Synths/General_Montage_Leads.sf2", "0", "81"}
         };
         for (int i = 0; i < defaults.length; i++) {
             SlotState slot = new SlotState(i);

@@ -19,14 +19,18 @@ final class NativeAudioEngine {
     void pitchBend(int channel, int value) { nativePitchBend(channel, value); }
     void testTone(boolean enabled) { nativeTestTone(enabled); }
     boolean selectOutput(int deviceId) { return nativeSelectOutput(deviceId); }
-    int setBufferBursts(int bursts) { return nativeSetBufferBursts(bursts); }
+    int setBufferFrames(int frames) { return nativeSetBufferFrames(frames); }
     int framesPerBurst() { return nativeGetFramesPerBurst(); }
+    int bufferSizeInFrames() { return nativeGetBufferSizeInFrames(); }
+    int voiceCount() { return nativeGetVoiceCount(); }
 
     private static int percentToMidi(int percent) { return Math.max(0, Math.min(127, Math.round(percent * 127f / 100f))); }
     private native boolean nativeStart();
     private native boolean nativeSelectOutput(int deviceId);
-    private native int nativeSetBufferBursts(int bursts);
+    private native int nativeSetBufferFrames(int frames);
     private native int nativeGetFramesPerBurst();
+    private native int nativeGetBufferSizeInFrames();
+    private native int nativeGetVoiceCount();
     private native void nativeClose();
     private native String nativeLoadSoundFont(String path, int channel);
     private native void nativeSetProgram(int channel, int bank, int program);

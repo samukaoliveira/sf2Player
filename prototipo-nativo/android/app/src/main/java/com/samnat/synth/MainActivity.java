@@ -9,6 +9,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
@@ -24,8 +27,10 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
+import android.view.ViewGroup;
 import android.view.KeyEvent;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.ArrayAdapter;
@@ -62,10 +67,33 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int PICK_SOUNDFONT = 4102;
     private static final int REQUEST_BLUETOOTH_MIDI = 4103;
-    private static final int MAX_SLOTS = 8;
-    private static final int BG = Color.rgb(247, 248, 250);
+    private static final int MAX_SLOTS = 6;
+    private static final int BG = Color.rgb(232, 235, 240);
     private static final int INK = Color.rgb(34, 46, 64);
     private static final int BLUE = Color.rgb(24, 116, 232);
+    private static final List<AudioBufferProfile> AUDIO_BUFFER_PROFILES = createAudioBufferProfiles();
+
+    private static final class AudioBufferProfile {
+        final String label;
+        final int frames;
+        AudioBufferProfile(String label, int frames) { this.label = label; this.frames = frames; }
+        @Override public String toString() { return label; }
+    }
+
+    private static List<AudioBufferProfile> createAudioBufferProfiles() {
+        List<AudioBufferProfile> profiles = new ArrayList<>();
+        profiles.add(new AudioBufferProfile("Padrão FluidSynth · 64×16", 64 * 16));
+        profiles.add(new AudioBufferProfile("Baixa latência · 128×3", 128 * 3));
+        profiles.add(new AudioBufferProfile("Equilibrado · 256×4", 256 * 4));
+        profiles.add(new AudioBufferProfile("Estável · 512×4", 512 * 4));
+        profiles.add(new AudioBufferProfile("Muito estável · 1024×4", 1024 * 4));
+        int[] sizes = {64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 896, 1024};
+        int[] periods = {2, 3, 4, 6};
+        for (int size : sizes) for (int periodCount : periods) {
+            profiles.add(new AudioBufferProfile(size + "×" + periodCount, size * periodCount));
+        }
+        return profiles;
+    }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService audioQueue = Executors.newSingleThreadExecutor();
@@ -92,10 +120,12 @@ public final class MainActivity extends Activity {
     private double systemCpuPercent = 0;
     private long previousSystemTotalTicks = -1;
     private long previousSystemIdleTicks = -1;
-    private int audioBufferBursts = 1;
+    private int audioBufferFrames = 128 * 4;
+    private boolean monitorActive;
 
     private LinearLayout root;
     private LinearLayout slotList;
+    private LinearLayout quickSceneList;
     private LinearLayout scenePadList;
     private final Map<Integer, SeekBar> slotVolumeBars = new HashMap<>();
     private final Map<Integer, TextView> slotVolumeLabels = new HashMap<>();
@@ -104,11 +134,14 @@ public final class MainActivity extends Activity {
     private Spinner globalMidiSpinner;
     private Spinner routeSpinner;
     private TextView statusView;
-    private TextView systemView;
     private TextView batteryView;
     private TextView midiStatusView;
-    private TextView slotCountView;
     private PianoView pianoView;
+    private TextView midiIndicatorView;
+    private LinearLayout monitorDetailsView;
+    private final Map<String, TextView> monitorValues = new HashMap<>();
+    private AlertDialog scenesDialog;
+    private boolean midiActivityActive;
     private long lastCpuWallTime;
     private long lastCpuProcessTime;
 
@@ -133,6 +166,7 @@ public final class MainActivity extends Activity {
 
     private final Runnable monitorTask = new Runnable() {
         @Override public void run() {
+            if (!monitorActive) return;
             long wall = SystemClock.elapsedRealtime();
             long cpu = android.os.Process.getElapsedCpuTime();
             if (lastCpuWallTime > 0 && wall > lastCpuWallTime) {
@@ -147,10 +181,25 @@ public final class MainActivity extends Activity {
             ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(memory);
             long totalMb = memory.totalMem / (1024 * 1024);
             long freeMb = memory.availMem / (1024 * 1024);
-            if (systemView != null) systemView.setText(String.format(Locale.getDefault(),
-                "App %.0f%% · Sist. %.0f%% · RAM %d%%",
-                appCpuPercent, systemCpuPercent, totalMb == 0 ? 0 : (totalMb - freeMb) * 100 / totalMb));
-            handler.postDelayed(this, 5000);
+            final String cpuUsage = String.format(Locale.getDefault(), "App %.0f%%   Sistema %.0f%%",
+                appCpuPercent, systemCpuPercent);
+            final String ramUsage = String.format(Locale.getDefault(), "%d%% · %d / %d MB",
+                totalMb == 0 ? 0 : (totalMb - freeMb) * 100 / totalMb, totalMb - freeMb, totalMb);
+            setMonitorValue("CPU", cpuUsage);
+            setMonitorValue("RAM", ramUsage);
+            setMonitorValue("Voices", "Lendo…");
+            setMonitorValue("Buffer", "Lendo…");
+            audioQueue.execute(() -> {
+                int voices = engine.voiceCount();
+                int frames = engine.bufferSizeInFrames();
+                runOnUiThread(() -> {
+                    if (!monitorActive || monitorDetailsView == null) return;
+                    float latency = frames > 0 ? frames * 1000f / 48000f : 0;
+                    setMonitorValue("Voices", voices + " / 160 vozes");
+                    setMonitorValue("Buffer", frames + " frames · ~" + String.format(Locale.getDefault(), "%.1f ms", latency));
+                });
+            });
+            handler.postDelayed(this, 1000);
         }
     };
 
@@ -219,8 +268,10 @@ public final class MainActivity extends Activity {
             if (started) {
                 int preferredOutput = getPreferences(MODE_PRIVATE).getInt("audio-output-id", 0);
                 if (preferredOutput != 0) engine.selectOutput(preferredOutput);
-                audioBufferBursts = getPreferences(MODE_PRIVATE).getInt("audio-buffer-bursts", 1);
-                engine.setBufferBursts(audioBufferBursts);
+                android.content.SharedPreferences preferences = getPreferences(MODE_PRIVATE);
+                int savedFrames = preferences.getInt("audio-buffer-frames", 128 * 4);
+                audioBufferFrames = savedFrames;
+                if (savedFrames > 0) engine.setBufferFrames(savedFrames);
             }
             runOnUiThread(() -> {
                 engineReady = started;
@@ -240,36 +291,17 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(BG);
         root.setPadding(dp(10), dp(5), dp(10), dp(6));
         setContentView(root);
-        root.addView(buildHeader(), new LinearLayout.LayoutParams(-1, dp(landscape ? 46 : 58)));
-        root.addView(buildMidiBar(landscape), new LinearLayout.LayoutParams(-1, dp(landscape ? 46 : 78)));
+        root.addView(buildHeader(), new LinearLayout.LayoutParams(-1, dp(56)));
 
         LinearLayout workArea = new LinearLayout(this);
-        workArea.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        workArea.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams workParams = new LinearLayout.LayoutParams(-1, 0, 1);
-        workParams.topMargin = dp(landscape ? 4 : 3);
-        workParams.bottomMargin = dp(landscape ? 4 : 3);
+        workParams.topMargin = dp(landscape ? 2 : 3);
         root.addView(workArea, workParams);
 
-        if (landscape) {
-            workArea.addView(buildSlotsPanel(), new LinearLayout.LayoutParams(0, -1, 1.55f));
-            LinearLayout.LayoutParams sceneParams = new LinearLayout.LayoutParams(0, -1, 1f);
-            sceneParams.leftMargin = dp(7);
-            workArea.addView(buildScenePanel(), sceneParams);
-            if (virtualKeyboardVisible) root.addView(buildPianoPanel(), new LinearLayout.LayoutParams(-1, dp(116)));
-        } else {
-            ScrollView mainScroll = new ScrollView(this);
-            mainScroll.setFillViewport(false);
-            mainScroll.setVerticalScrollBarEnabled(false);
-            LinearLayout contents = new LinearLayout(this);
-            contents.setOrientation(LinearLayout.VERTICAL);
-            contents.addView(buildScenePanel());
-            contents.addView(buildSlotsPanel());
-            mainScroll.addView(contents);
-            workArea.addView(mainScroll, new LinearLayout.LayoutParams(-1, -1));
-            if (virtualKeyboardVisible) root.addView(buildPianoPanel(), new LinearLayout.LayoutParams(-1, dp(146)));
-        }
-        refreshSceneControls();
-        refreshMidiControls();
+        workArea.addView(buildScenesAndActionsArea(landscape), new LinearLayout.LayoutParams(-1, dp(landscape ? 140 : 174)));
+        workArea.addView(buildSlotsPanel(), new LinearLayout.LayoutParams(-1, 0, 1));
+        if (virtualKeyboardVisible) root.addView(buildPianoPanel(), new LinearLayout.LayoutParams(-1, dp(landscape ? 116 : 146)));
         refreshSlots();
         Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (battery != null) batteryReceiver.onReceive(this, battery);
@@ -282,49 +314,400 @@ public final class MainActivity extends Activity {
     }
 
     private View buildHeader() {
-        boolean landscape = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.samnat_logo);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        titleRow.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
-        TextView title = text("SamNat Synth", 18, INK, true);
-        LinearLayout.LayoutParams titleParams = landscape
-            ? new LinearLayout.LayoutParams(dp(132), -2)
-            : new LinearLayout.LayoutParams(0, -2, 1);
-        titleParams.leftMargin = dp(7);
-        titleRow.addView(title, titleParams);
-        statusView = text("Iniciando áudio…", 10, 0xff475467, false);
+        topRow.addView(logo, new LinearLayout.LayoutParams(dp(50), dp(50)));
+        midiIndicatorView = text("●", 23, 0xff98a2b3, true);
+        midiIndicatorView.setGravity(Gravity.CENTER);
+        midiIndicatorView.setContentDescription("Status MIDI");
+        midiIndicatorView.setOnClickListener(v -> showMidiSettingsWindow());
+        topRow.addView(midiIndicatorView, new LinearLayout.LayoutParams(dp(30), dp(50)));
+        statusView = text("Iniciando áudio…", 10, 0xff667085, false);
+        statusView.setGravity(Gravity.CENTER);
         statusView.setMaxLines(1);
         statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        systemView = text("CPU -- · RAM --", 10, 0xff475467, true);
-        if (landscape) {
-            addWeighted(titleRow, statusView, 1.3f, dp(40), dp(7));
-            LinearLayout.LayoutParams systemParams = new LinearLayout.LayoutParams(dp(155), dp(40));
-            systemParams.leftMargin = dp(6);
-            titleRow.addView(systemView, systemParams);
-        }
-        batteryView = text("🔋 --%", 12, INK, true);
-        titleRow.addView(batteryView);
-        Button exit = button("⏻", "Sair do app", this::confirmExit);
-        LinearLayout.LayoutParams exitParams = new LinearLayout.LayoutParams(dp(42), dp(40));
-        exitParams.leftMargin = dp(6);
-        titleRow.addView(exit, exitParams);
-        bar.addView(titleRow, new LinearLayout.LayoutParams(-1, dp(landscape ? 42 : 38)));
-
-        if (landscape) return bar;
-
-        LinearLayout infoRow = new LinearLayout(this);
-        infoRow.setGravity(Gravity.CENTER_VERTICAL);
-        infoRow.addView(statusView, new LinearLayout.LayoutParams(0, -1, 1.45f));
-        systemView.setText("CPU --  ·  RAM --");
-        systemView.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        infoRow.addView(systemView, new LinearLayout.LayoutParams(0, -1, 1));
-        bar.addView(infoRow, new LinearLayout.LayoutParams(-1, 0, 1));
+        topRow.addView(statusView, new LinearLayout.LayoutParams(0, dp(50), 1));
+        batteryView = text("🔋 --%", 10, INK, true);
+        topRow.addView(batteryView, new LinearLayout.LayoutParams(dp(48), dp(50)));
+        FrameLayout exitButton = headerGlyphTile(new ExitGlyph(this), "Sair do app", this::confirmExit);
+        LinearLayout.LayoutParams exitParams = new LinearLayout.LayoutParams(dp(50), dp(50));
+        exitParams.leftMargin = dp(3);
+        topRow.addView(exitButton, exitParams);
+        bar.addView(topRow, new LinearLayout.LayoutParams(-1, dp(56)));
         return bar;
+    }
+
+    private Button iconButton(String glyph, String description, Runnable action) {
+        Button view = button(glyph, description, action);
+        view.setTextSize(26);
+        view.setMinHeight(dp(48));
+        view.setMinimumHeight(dp(48));
+        view.setPadding(0, 0, 0, 0);
+        return view;
+    }
+
+    private Button iconLabelButton(String glyph, String label, String description, Runnable action) {
+        Button view = button(glyph + "   " + label, description, action);
+        view.setTextSize(16);
+        view.setMinHeight(dp(48));
+        view.setMinimumHeight(dp(48));
+        view.setPadding(dp(4), 0, dp(4), 0);
+        if ("Cenas".equals(label)) view.setTextColor(0xff1874e8);
+        if ("Add".equals(label)) view.setTextColor(0xff12a150);
+        if ("Config".equals(label)) {
+            android.text.SpannableString styled = new android.text.SpannableString(glyph + "   " + label);
+            styled.setSpan(new android.text.style.RelativeSizeSpan(2f), 0, glyph.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            view.setText(styled);
+        }
+        return view;
+    }
+
+    private View buildScenesAndActionsArea(boolean landscape) {
+        LinearLayout area = new LinearLayout(this);
+        area.setOrientation(LinearLayout.HORIZONTAL);
+        area.setGravity(Gravity.CENTER_VERTICAL);
+        area.setPadding(dp(2), dp(2), dp(2), dp(2));
+
+        LinearLayout scenes = new LinearLayout(this);
+        scenes.setOrientation(LinearLayout.VERTICAL);
+        Button title = button("Cenas", "Abrir gerenciamento de cenas", this::showScenesWindow);
+        title.setTextColor(0xff1874e8);
+        title.setTextSize(15);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        title.setPadding(0, 0, dp(4), 0);
+        title.setMinHeight(dp(landscape ? 27 : 30));
+        title.setMinimumHeight(dp(landscape ? 27 : 30));
+        title.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x221874e8), null, null));
+        scenes.addView(title, new LinearLayout.LayoutParams(-1, dp(landscape ? 27 : 30)));
+        quickSceneList = new LinearLayout(this);
+        quickSceneList.setOrientation(LinearLayout.VERTICAL);
+        scenes.addView(quickSceneList, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout.LayoutParams scenesParams = new LinearLayout.LayoutParams(0, -1, 2.2f);
+        scenesParams.rightMargin = dp(8);
+        area.addView(scenes, scenesParams);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        int actionHeight = landscape ? 36 : 46;
+        int actionGap = landscape ? 2 : 4;
+        Button config = iconLabelButton("⚙", "Config", "Abrir configurações", this::showSettingsMenu);
+        actions.addView(config, new LinearLayout.LayoutParams(-1, dp(actionHeight)));
+        FrameLayout keyboard = headerGlyphTile(new OctaveKeyboardGlyph(this),
+            landscape ? "Teclado virtual de seis oitavas" : "Teclado virtual de três oitavas", () -> {
+            if (virtualKeyboardVisible) releaseVirtualKeyboardNotes();
+            virtualKeyboardVisible = !virtualKeyboardVisible;
+            buildUi();
+        });
+        LinearLayout.LayoutParams keyboardParams = new LinearLayout.LayoutParams(-1, dp(actionHeight));
+        keyboardParams.topMargin = dp(actionGap);
+        actions.addView(keyboard, keyboardParams);
+        Button add = iconLabelButton("＋", "Add", "Adicionar um timbre", this::addSlot);
+        LinearLayout.LayoutParams addParams = new LinearLayout.LayoutParams(-1, dp(actionHeight));
+        addParams.topMargin = dp(actionGap);
+        actions.addView(add, addParams);
+        area.addView(actions, new LinearLayout.LayoutParams(0, -2, 1));
+
+        refreshQuickSceneButtons();
+        return area;
+    }
+
+    private void refreshQuickSceneButtons() {
+        if (quickSceneList == null || sceneStore == null) return;
+        quickSceneList.removeAllViews();
+        List<SynthScene> scenes = sceneStore.read();
+        java.util.Collections.sort(scenes, (a, b) -> Integer.compare(sceneUseCount(b.name), sceneUseCount(a.name)));
+        int count = Math.min(4, scenes.size());
+        boolean landscape = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        int rowHeight = landscape ? 25 : 31;
+        for (int i = 0; i < count; i++) {
+            SynthScene scene = scenes.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            Button launch = button(scene.name, "Carregar cena " + scene.name, () -> loadScene(scene.name));
+            launch.setTextSize(landscape ? 11 : 12);
+            launch.setSingleLine(true);
+            launch.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            launch.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            launch.setPadding(dp(8), 0, dp(6), 0);
+            launch.setBackground(round(Color.WHITE, 0xffd0d5dd, 7));
+            row.addView(launch, new LinearLayout.LayoutParams(0, dp(rowHeight), 1));
+            Button learn = button(scene.midiChannel == null ? "Learn" : "♪ " + scene.midiNote,
+                "Associar pad/controlador MIDI à cena " + scene.name, () -> {
+                    pendingSceneLearn = scene.name;
+                    setStatus("MIDI Learn para “" + scene.name + "”: toque o pad que deseja associar.");
+                });
+            learn.setTextSize(landscape ? 10 : 11);
+            LinearLayout.LayoutParams learnParams = new LinearLayout.LayoutParams(dp(58), dp(rowHeight));
+            learnParams.leftMargin = dp(4);
+            row.addView(learn, learnParams);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(rowHeight));
+            if (i > 0) rowParams.topMargin = dp(2);
+            quickSceneList.addView(row, rowParams);
+        }
+        if (count == 0) {
+            TextView empty = text("Salve cenas para acesso rápido", 11, 0xff667085, false);
+            quickSceneList.addView(empty, new LinearLayout.LayoutParams(-1, -1));
+        }
+    }
+
+    private int sceneUseCount(String name) {
+        return getPreferences(MODE_PRIVATE).getInt("scene-use-count:" + name, 0);
+    }
+
+    private Button smallIconButton(String glyph, String description, Runnable action) {
+        Button view = button(glyph, description, action);
+        view.setTextSize(18);
+        view.setMinHeight(dp(34));
+        view.setMinimumHeight(dp(34));
+        view.setPadding(0, 0, 0, 0);
+        return view;
+    }
+
+    private FrameLayout headerGlyphTile(View glyph, String description, Runnable action) {
+        FrameLayout tile = new FrameLayout(this);
+        tile.setBackground(round(Color.WHITE, 0xffd0d5dd, 8));
+        tile.setClickable(true);
+        tile.setFocusable(true);
+        tile.setContentDescription(description);
+        tile.setOnClickListener(v -> action.run());
+        tile.addView(glyph, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        return tile;
+    }
+
+    private void addHeaderItem(LinearLayout row, View item) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
+        params.leftMargin = dp(6);
+        params.rightMargin = dp(6);
+        row.addView(item, params);
+    }
+
+    private final class OctaveKeyboardGlyph extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        OctaveKeyboardGlyph(Context context) { super(context); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = Math.min(getWidth() * 0.62f, dp(76));
+            float h = Math.min(getHeight() * 0.62f, dp(32));
+            float left = (getWidth() - w) / 2f;
+            float top = (getHeight() - h) / 2f;
+            float keyW = w / 7f;
+            paint.setColor(Color.WHITE);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawRoundRect(new RectF(left, top, left + w, top + h), dp(3), dp(3), paint);
+            paint.setColor(INK);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1.4f));
+            canvas.drawRoundRect(new RectF(left, top, left + w, top + h), dp(3), dp(3), paint);
+            for (int key = 1; key < 7; key++) {
+                canvas.drawLine(left + key * keyW, top, left + key * keyW, top + h, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(INK);
+            int[] blackAfterWhiteKey = {0, 1, 3, 4, 5};
+            float blackW = keyW * 0.56f;
+            float blackH = h * 0.62f;
+            for (int whiteKey : blackAfterWhiteKey) {
+                float x = left + (whiteKey + 1) * keyW - blackW / 2f;
+                canvas.drawRoundRect(new RectF(x, top, x + blackW, top + blackH), dp(1.5f), dp(1.5f), paint);
+            }
+        }
+    }
+
+    private final class ExitGlyph extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ExitGlyph(Context context) { super(context); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float scale = Math.min(getWidth(), getHeight()) / 56f;
+            canvas.save();
+            canvas.translate((getWidth() - 56f * scale) / 2f, (getHeight() - 56f * scale) / 2f);
+            canvas.scale(scale, scale);
+            paint.setColor(0xffd92d3f);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3.2f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            canvas.drawRoundRect(new RectF(8, 8, 31, 48), 3, 3, paint);
+            canvas.drawLine(35, 28, 49, 28, paint);
+            canvas.drawLine(43, 21, 50, 28, paint);
+            canvas.drawLine(43, 35, 50, 28, paint);
+            canvas.restore();
+        }
+    }
+
+    private void showSettingsMenu() {
+        LinearLayout items = new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        items.setPadding(dp(12), dp(4), dp(12), dp(4));
+        AlertDialog[] holder = new AlertDialog[1];
+        addSettingsItem(items, "♫", "Áudio e buffer", "Saída de som e tamanho do buffer", () -> {
+            holder[0].dismiss(); handler.post(this::showAudioSettings);
+        });
+        addSettingsItem(items, "♬", "Controladores MIDI", "Selecionar controlador e roteamento", () -> {
+            holder[0].dismiss(); handler.post(this::showMidiSettingsWindow);
+        });
+        addSettingsItem(items, "▤", "Monitores", "CPU, RAM, polifonia e buffer estimado", () -> {
+            holder[0].dismiss(); handler.post(this::showMonitorWindow);
+        });
+        holder[0] = new AlertDialog.Builder(this).setTitle("Configurações")
+            .setView(items).setNegativeButton("Fechar", null).create();
+        showExpandedOptionDialog(holder[0]);
+    }
+
+    private void addSettingsItem(LinearLayout parent, String glyph, String title, String description, Runnable action) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(12), dp(6), dp(10), dp(6));
+        item.setBackground(round(Color.WHITE, 0xffd0d5dd, 10));
+        item.setClickable(true);
+        item.setFocusable(true);
+        item.setContentDescription(title + ". " + description);
+        item.setOnClickListener(v -> action.run());
+        TextView icon = text(glyph, 32, BLUE, true);
+        icon.setGravity(Gravity.CENTER);
+        item.addView(icon, new LinearLayout.LayoutParams(dp(48), -1));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setGravity(Gravity.CENTER_VERTICAL);
+        labels.addView(text(title, 16, INK, true));
+        labels.addView(text(description, 12, 0xff667085, false));
+        LinearLayout.LayoutParams labelsParams = new LinearLayout.LayoutParams(0, -1, 1);
+        labelsParams.leftMargin = dp(8);
+        item.addView(labels, labelsParams);
+        parent.addView(item, spacedParams(dp(8)));
+    }
+
+    private void showExpandedOptionDialog(AlertDialog dialog) {
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window == null) return;
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        window.setLayout((int) (metrics.widthPixels * 0.96f), (int) (metrics.heightPixels * 0.90f));
+        enlargeDialogButtons(window.getDecorView());
+    }
+
+    private void enlargeDialogButtons(View view) {
+        if (view instanceof Button) {
+            Button optionButton = (Button) view;
+            ViewGroup.LayoutParams params = optionButton.getLayoutParams();
+            int expandedHeight = dp(54);
+            if (params != null && params.height > 0) {
+                params.height = Math.max(expandedHeight, Math.round(params.height * 1.5f));
+                expandedHeight = params.height;
+                optionButton.setLayoutParams(params);
+            }
+            optionButton.setMinHeight(dp(54));
+            optionButton.setMinimumHeight(dp(54));
+            if (view.getParent() instanceof View) {
+                View parent = (View) view.getParent();
+                ViewGroup.LayoutParams parentParams = parent.getLayoutParams();
+                if (parentParams != null && parentParams.height > 0 && parentParams.height < expandedHeight) {
+                    parentParams.height = expandedHeight;
+                    parent.setLayoutParams(parentParams);
+                }
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) enlargeDialogButtons(group.getChildAt(i));
+        }
+    }
+
+    private void showMidiSettingsWindow() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(14), dp(4), dp(14), dp(4));
+        content.addView(text("Controlador padrão", 13, INK, true));
+        globalMidiSpinner = new Spinner(this);
+        content.addView(globalMidiSpinner, topMargin(dp(8)));
+        content.addView(text("Roteamento das notas", 13, INK, true), topMargin(dp(16)));
+        routeSpinner = new Spinner(this);
+        content.addView(routeSpinner, topMargin(dp(8)));
+        midiStatusView = text("MIDI: buscando…", 12, 0xff667085, false);
+        content.addView(midiStatusView, topMargin(dp(8)));
+        refreshMidiControls();
+        updateMidiStatus();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Controladores MIDI")
+            .setView(content).setNegativeButton("Fechar", null).create();
+        dialog.setOnDismissListener(ignored -> {
+            globalMidiSpinner = null;
+            routeSpinner = null;
+            midiStatusView = null;
+        });
+        showExpandedOptionDialog(dialog);
+    }
+
+    private void showMonitorWindow() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(14), dp(8), dp(14), dp(8));
+        monitorValues.clear();
+        monitorDetailsView = content;
+        addMonitorRow(content, "▦", "CPU", "Iniciando…");
+        addMonitorRow(content, "▤", "RAM", "Iniciando…");
+        addMonitorRow(content, "♫", "Voices", "Iniciando…");
+        addMonitorRow(content, "◷", "Buffer", "Iniciando…");
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Monitores")
+            .setView(content).setNegativeButton("Fechar", null).create();
+        dialog.setOnDismissListener(ignored -> {
+            monitorActive = false;
+            monitorDetailsView = null;
+            handler.removeCallbacks(monitorTask);
+        });
+        showExpandedOptionDialog(dialog);
+        monitorActive = true;
+        lastCpuWallTime = 0;
+        handler.removeCallbacks(monitorTask);
+        handler.post(monitorTask);
+    }
+
+    private void addMonitorRow(LinearLayout parent, String glyph, String key, String initialValue) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(4), dp(10), dp(4));
+        row.setBackground(round(Color.WHITE, 0xffe1e5eb, 9));
+        TextView icon = text(glyph, 30, BLUE, true);
+        icon.setGravity(Gravity.CENTER);
+        row.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView label = text(key, 14, INK, true);
+        row.addView(label, new LinearLayout.LayoutParams(dp(90), -2));
+        TextView value = text(initialValue, 13, 0xff475467, false);
+        value.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        row.addView(value, new LinearLayout.LayoutParams(0, -1, 1));
+        monitorValues.put(key, value);
+        parent.addView(row, spacedParams(dp(6)));
+    }
+
+    private void setMonitorValue(String key, String value) {
+        TextView view = monitorValues.get(key);
+        if (monitorActive && view != null) view.setText(value);
+    }
+
+    private void showScenesWindow() {
+        ScrollView content = new ScrollView(this);
+        content.setVerticalScrollBarEnabled(false);
+        content.setPadding(dp(10), dp(4), dp(10), dp(4));
+        content.addView(buildScenePanel());
+        refreshSceneControls();
+        scenesDialog = new AlertDialog.Builder(this).setTitle("Gerenciar cenas")
+            .setView(content).setNegativeButton("Fechar", null).create();
+        scenesDialog.setOnDismissListener(ignored -> {
+            scenesDialog = null;
+            sceneNameInput = null;
+            sceneSelector = null;
+            scenePadList = null;
+        });
+        showExpandedOptionDialog(scenesDialog);
     }
 
     private View buildMidiBar(boolean landscape) {
@@ -390,50 +773,69 @@ public final class MainActivity extends Activity {
     }
 
     private View buildSlotsPanel() {
-        LinearLayout panel = panel();
-        boolean landscape = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
-        panel.setPadding(dp(landscape ? 7 : 9), dp(landscape ? 5 : 7), dp(landscape ? 7 : 9), dp(landscape ? 5 : 7));
-        LinearLayout heading = new LinearLayout(this);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        slotCountView = text("Partes · 1/8", 14, INK, true);
-        heading.addView(slotCountView, new LinearLayout.LayoutParams(0, -2, 1));
-        heading.addView(button("＋ Timbre", "Adicionar uma parte", this::addSlot), new LinearLayout.LayoutParams(-2, dp(landscape ? 29 : 34)));
-        panel.addView(heading);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(Color.TRANSPARENT);
+        panel.setClipChildren(false);
         slotList = new LinearLayout(this);
         slotList.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(-1, -2);
-        listParams.topMargin = dp(landscape ? 2 : 4);
-        panel.addView(slotList, listParams);
+        ScrollView slotScroll = new ScrollView(this);
+        slotScroll.setFillViewport(true);
+        slotScroll.setVerticalScrollBarEnabled(false);
+        slotScroll.setClipToPadding(false);
+        slotScroll.setPadding(0, dp(5), 0, dp(5));
+        slotScroll.addView(slotList);
+        slotList.setClipChildren(false);
+        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(-1, 0, 1);
+        panel.addView(slotScroll, listParams);
         return panel;
     }
 
     private View buildScenePanel() {
         LinearLayout panel = panel();
-        panel.setPadding(dp(8), dp(6), dp(8), dp(6));
+        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
         LinearLayout nameRow = new LinearLayout(this);
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        nameRow.addView(text("Cenas", 14, INK, true), new LinearLayout.LayoutParams(dp(48), dp(34)));
+        nameRow.addView(text("Cena ativa", 14, INK, true), new LinearLayout.LayoutParams(dp(86), dp(44)));
         sceneNameInput = new EditText(this);
         sceneNameInput.setSingleLine(true);
-        sceneNameInput.setTextSize(12);
+        sceneNameInput.setTextSize(14);
         sceneNameInput.setHint("Nome da cena");
         sceneNameInput.setText(currentSceneName);
-        nameRow.addView(sceneNameInput, new LinearLayout.LayoutParams(0, dp(34), 1));
-        nameRow.addView(button("💾", "Salvar cena", this::saveScene), new LinearLayout.LayoutParams(dp(40), dp(34)));
-        nameRow.addView(button("＋", "Criar cena vazia com um slot", this::newScene), new LinearLayout.LayoutParams(dp(38), dp(34)));
+        nameRow.addView(sceneNameInput, new LinearLayout.LayoutParams(0, dp(44), 1));
+        Button save = button("Salvar", "Salvar cena", this::saveScene);
+        save.setTextSize(14);
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(dp(76), dp(44));
+        saveParams.leftMargin = dp(8);
+        nameRow.addView(save, saveParams);
+        Button create = button("＋", "Criar cena vazia com um slot", () -> {
+            if (scenesDialog != null) scenesDialog.dismiss();
+            newScene();
+        });
+        create.setTextSize(22);
+        LinearLayout.LayoutParams createParams = new LinearLayout.LayoutParams(dp(48), dp(44));
+        createParams.leftMargin = dp(8);
+        nameRow.addView(create, createParams);
         panel.addView(nameRow);
 
         LinearLayout selectRow = new LinearLayout(this);
         selectRow.setGravity(Gravity.CENTER_VERTICAL);
         sceneSelector = new Spinner(this);
-        selectRow.addView(sceneSelector, new LinearLayout.LayoutParams(0, dp(34), 1));
-        selectRow.addView(button("▶", "Carregar cena selecionada", () -> {
+        selectRow.addView(sceneSelector, new LinearLayout.LayoutParams(0, dp(44), 1));
+        Button load = button("▶", "Carregar cena selecionada", () -> {
             Object selected = sceneSelector.getSelectedItem();
             if (selected != null) loadScene(((SceneChoice) selected).name);
-        }), new LinearLayout.LayoutParams(dp(38), dp(34)));
-        selectRow.addView(button("⌫", "Remover cena selecionada", this::deleteSelectedScene), new LinearLayout.LayoutParams(dp(38), dp(34)));
-        LinearLayout.LayoutParams selectParams = new LinearLayout.LayoutParams(-1, dp(34));
-        selectParams.topMargin = dp(2);
+        });
+        LinearLayout.LayoutParams loadParams = new LinearLayout.LayoutParams(dp(48), dp(44));
+        loadParams.leftMargin = dp(8);
+        selectRow.addView(load, loadParams);
+        Button delete = button("⌫", "Remover cena selecionada", this::deleteSelectedScene);
+        delete.setTextSize(20);
+        LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(dp(48), dp(44));
+        deleteParams.leftMargin = dp(8);
+        selectRow.addView(delete, deleteParams);
+        LinearLayout.LayoutParams selectParams = new LinearLayout.LayoutParams(-1, dp(44));
+        selectParams.topMargin = dp(12);
         panel.addView(selectRow, selectParams);
 
         scenePadList = new LinearLayout(this);
@@ -441,9 +843,9 @@ public final class MainActivity extends Activity {
         HorizontalScrollView padScroll = new HorizontalScrollView(this);
         padScroll.setHorizontalScrollBarEnabled(false);
         padScroll.setVerticalScrollBarEnabled(false);
-        padScroll.addView(scenePadList, new HorizontalScrollView.LayoutParams(-2, dp(36)));
-        LinearLayout.LayoutParams padsParams = new LinearLayout.LayoutParams(-1, dp(36));
-        padsParams.topMargin = dp(2);
+        padScroll.addView(scenePadList, new HorizontalScrollView.LayoutParams(-2, dp(44)));
+        LinearLayout.LayoutParams padsParams = new LinearLayout.LayoutParams(-1, dp(44));
+        padsParams.topMargin = dp(12);
         panel.addView(padScroll, padsParams);
         return panel;
     }
@@ -451,7 +853,10 @@ public final class MainActivity extends Activity {
     private View buildPianoPanel() {
         LinearLayout panel = panel();
         panel.setPadding(dp(9), dp(5), dp(9), dp(6));
-        TextView title = text("Teclado virtual · 5 oitavas · C2–B6", 12, INK, true);
+        boolean landscape = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        int octaveCount = landscape ? 6 : 3;
+        int firstNote = landscape ? 24 : 48;
+        TextView title = text("Teclado virtual · " + octaveCount + " oitavas", 12, INK, true);
         panel.addView(title);
         pianoView = new PianoView(this, new PianoView.NoteListener() {
             @Override public void noteOn(int note) {
@@ -465,7 +870,7 @@ public final class MainActivity extends Activity {
                 pianoView.setNoteActive(note, false);
                 for (SlotState slot : slots) if (slot.loaded) engine.noteOff(slot.channel, note);
             }
-        });
+        }, octaveCount, firstNote);
         LinearLayout.LayoutParams keysParams = new LinearLayout.LayoutParams(-1, 0, 1);
         keysParams.topMargin = dp(4);
         panel.addView(pianoView, keysParams);
@@ -500,37 +905,52 @@ public final class MainActivity extends Activity {
         slotList.removeAllViews();
         slotVolumeBars.clear();
         slotVolumeLabels.clear();
-        if (slotCountView != null) slotCountView.setText("Partes · " + slots.size() + "/" + MAX_SLOTS);
         boolean landscape = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         for (SlotState slot : slots) {
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(landscape ? 30 : 42));
-            if (slot.channel > 0) rowParams.topMargin = dp(landscape ? 1 : 2);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(landscape ? 94 : 100));
+            if (slot.channel > 0) rowParams.topMargin = dp(8);
             slotList.addView(buildSlotRow(slot, landscape), rowParams);
         }
     }
 
     private View buildSlotRow(SlotState slot, boolean landscape) {
-        LinearLayout row = horizontalPanel();
-        row.setBackground(round(Color.WHITE, 0xffe1e5eb, 7));
-        row.setPadding(dp(landscape ? 4 : 6), 0, dp(landscape ? 4 : 6), 0);
+        LinearLayout card = panel();
+        card.setPadding(dp(8), dp(2), dp(8), dp(2));
+        card.setBackground(round(Color.WHITE, 0xffe1e5eb, 8));
+        card.setElevation(dp(3));
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
         String name = slot.soundFontName == null || slot.soundFontName.isEmpty()
             ? "Parte " + (slot.channel + 1) + " · sem timbre"
             : slot.soundFontName.replaceFirst("(?i)\\.sf2$", "");
-        TextView title = text(categoryIcon(slot.soundFontName) + " " + name, landscape ? 10 : 11,
+        TextView title = text(categoryIcon(slot.soundFontName) + "  " + name, landscape ? 14 : 15,
             slot.loadError.isEmpty() ? INK : 0xffb42318, true);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        row.addView(title, new LinearLayout.LayoutParams(0, -1, landscape ? 1.15f : 1.1f));
-        TextView volumeLabel = text(slot.volume + "%", 10, 0xff475467, true);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, dp(42), 1));
+        Button settings = smallIconButton("⚙", "Configurações da parte " + (slot.channel + 1), () -> openSlotSettings(slot));
+        settings.setTextSize(22);
+        titleRow.addView(settings, new LinearLayout.LayoutParams(dp(50), dp(42)));
+        Button remove = smallIconButton("🗑", "Remover parte " + (slot.channel + 1), () -> removeSlot(slot.channel));
+        remove.setTextSize(20);
+        remove.setEnabled(slots.size() > 1);
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(dp(50), dp(42));
+        removeParams.leftMargin = dp(4);
+        titleRow.addView(remove, removeParams);
+        card.addView(titleRow, new LinearLayout.LayoutParams(-1, dp(42)));
+
+        LinearLayout volumeRow = new LinearLayout(this);
+        volumeRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView volumeLabel = text("Vol. " + slot.volume + "%", 13, 0xff475467, true);
         volumeLabel.setGravity(Gravity.CENTER);
         slotVolumeLabels.put(slot.channel, volumeLabel);
-        row.addView(volumeLabel, new LinearLayout.LayoutParams(dp(36), -1));
+        volumeRow.addView(volumeLabel, new LinearLayout.LayoutParams(dp(68), dp(42)));
         SeekBar volume = new SeekBar(this);
         volume.setMax(100);
         volume.setProgress(slot.volume);
         volume.setContentDescription("Volume da parte " + (slot.channel + 1));
         slotVolumeBars.put(slot.channel, volume);
-        row.addView(volume, new LinearLayout.LayoutParams(0, dp(landscape ? 28 : 36), landscape ? 1.15f : 1f));
+        volumeRow.addView(volume, new LinearLayout.LayoutParams(0, dp(42), 1));
         volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 volumeLabel.setText(value + "%");
@@ -542,15 +962,18 @@ public final class MainActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar bar) { }
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
-        Button learn = button("Learn", "Associar um controle MIDI ao volume", () -> {
+        Button learn = button("CC", "Associar um controle MIDI ao volume", () -> {
             pendingVolumeLearnChannel = slot.channel;
             setStatus("MIDI Learn · mova o controle de volume da parte " + (slot.channel + 1));
         });
-        learn.setTextSize(9);
-        row.addView(learn, new LinearLayout.LayoutParams(dp(landscape ? 48 : 52), dp(landscape ? 27 : 34)));
-        Button settings = button("⚙", "Configurações da parte " + (slot.channel + 1), () -> openSlotSettings(slot));
-        row.addView(settings, new LinearLayout.LayoutParams(dp(landscape ? 32 : 36), dp(landscape ? 27 : 34)));
-        return row;
+        learn.setTextSize(16);
+        LinearLayout.LayoutParams learnParams = new LinearLayout.LayoutParams(dp(50), dp(42));
+        learnParams.leftMargin = dp(16);
+        volumeRow.addView(learn, learnParams);
+        LinearLayout.LayoutParams volumeParams = new LinearLayout.LayoutParams(-1, dp(42));
+        volumeParams.topMargin = dp(8);
+        card.addView(volumeRow, volumeParams);
+        return card;
     }
 
     private void openSlotSettings(SlotState slot) {
@@ -689,8 +1112,7 @@ public final class MainActivity extends Activity {
             .setView(scroll)
             .setNegativeButton("Fechar", null)
             .create();
-        dialog.show();
-        dialog.getWindow().setLayout(-1, Math.min(dp(620), (int) (getResources().getDisplayMetrics().heightPixels * 0.82f)));
+        showExpandedOptionDialog(dialog);
     }
 
     private interface ValueChanged { void changed(int value); }
@@ -726,6 +1148,9 @@ public final class MainActivity extends Activity {
         SynthScene scene = null;
         for (SynthScene item : sceneStore.read()) if (item.name.equals(name)) { scene = item; break; }
         if (scene == null) return;
+        getPreferences(MODE_PRIVATE).edit()
+            .putInt("scene-use-count:" + name, sceneUseCount(name) + 1)
+            .apply();
         releaseVirtualKeyboardNotes();
         for (int channel = 0; channel < MAX_SLOTS; channel++) engine.clearChannel(channel);
         heldMidiChannels.clear();
@@ -752,6 +1177,7 @@ public final class MainActivity extends Activity {
     }
 
     private void newScene() {
+        if (scenesDialog != null) scenesDialog.dismiss();
         releaseVirtualKeyboardNotes();
         for (int channel = 0; channel < MAX_SLOTS; channel++) engine.clearChannel(channel);
         slotPresets.clear();
@@ -796,6 +1222,7 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshSceneControls() {
+        refreshQuickSceneButtons();
         if (sceneSelector == null) return;
         List<SynthScene> scenes = sceneStore.read();
         List<SceneChoice> choices = new ArrayList<>();
@@ -810,7 +1237,10 @@ public final class MainActivity extends Activity {
             scenePadList.removeAllViews();
             for (SynthScene scene : scenes) {
                 LinearLayout row = new LinearLayout(this);
-                Button launch = button("▶  " + scene.name, "Carregar cena " + scene.name, () -> loadScene(scene.name));
+                Button launch = button("▶  " + scene.name, "Carregar cena " + scene.name, () -> {
+                    loadScene(scene.name);
+                    if (scenesDialog != null) scenesDialog.dismiss();
+                });
                 launch.setSingleLine(true);
                 launch.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 row.addView(launch, new LinearLayout.LayoutParams(dp(126), dp(34)));
@@ -829,7 +1259,7 @@ public final class MainActivity extends Activity {
     }
 
     private void addSlot() {
-        if (slots.size() >= MAX_SLOTS) { Toast.makeText(this, "Limite de oito partes", Toast.LENGTH_SHORT).show(); return; }
+        if (slots.size() >= MAX_SLOTS) { Toast.makeText(this, "Limite de seis partes", Toast.LENGTH_SHORT).show(); return; }
         slots.add(new SlotState(slots.size()));
         refreshSlots();
     }
@@ -1135,19 +1565,26 @@ public final class MainActivity extends Activity {
         int savedOutput = getPreferences(MODE_PRIVATE).getInt("audio-output-id", 0);
         int selectedOutput = outputIds.indexOf(savedOutput);
         outputSpinner.setSelection(Math.max(0, selectedOutput));
-        content.addView(outputSpinner, topMargin(dp(2)));
+        content.addView(outputSpinner, topMargin(dp(8)));
 
-        content.addView(text("Buffer · menor reduz latência; maior tolera melhor variações do sistema", 11, 0xff475467, false), topMargin(dp(10)));
-        String[] bufferNames = {"1 · mínima latência", "2 · baixo", "3 · equilibrado", "4 · estável", "6 · mais estável"};
-        int[] bufferValues = {1, 2, 3, 4, 6};
+        content.addView(text("Buffer alvo · o AAudio arredonda para os blocos aceitos pelo aparelho", 11, 0xff475467, false), topMargin(dp(10)));
         Spinner bufferSpinner = new Spinner(this);
+        List<String> bufferNames = new ArrayList<>();
+        for (AudioBufferProfile profile : AUDIO_BUFFER_PROFILES) {
+            bufferNames.add(profile.label + " · " + profile.frames + " frames");
+        }
         ArrayAdapter<String> bufferAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, bufferNames);
         bufferAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         bufferSpinner.setAdapter(bufferAdapter);
-        int bufferIndex = 2;
-        for (int i = 0; i < bufferValues.length; i++) if (bufferValues[i] == audioBufferBursts) bufferIndex = i;
+        int bufferIndex = 1;
+        int currentFrames = audioBufferFrames > 0 ? audioBufferFrames : 128 * 4;
+        int closestDistance = Integer.MAX_VALUE;
+        for (int i = 0; i < AUDIO_BUFFER_PROFILES.size(); i++) {
+            int distance = Math.abs(AUDIO_BUFFER_PROFILES.get(i).frames - currentFrames);
+            if (distance < closestDistance) { closestDistance = distance; bufferIndex = i; }
+        }
         bufferSpinner.setSelection(bufferIndex);
-        content.addView(bufferSpinner, topMargin(dp(2)));
+        content.addView(bufferSpinner, topMargin(dp(8)));
 
         TextView bufferInfo = text("Buffer atual: consultando…", 10, 0xff667085, false);
         content.addView(bufferInfo, topMargin(dp(3)));
@@ -1170,23 +1607,24 @@ public final class MainActivity extends Activity {
             int outputIndex = Math.max(0, outputSpinner.getSelectedItemPosition());
             int outputId = outputIds.get(outputIndex);
             String outputName = outputNames.get(outputIndex);
-            int bursts = bufferValues[Math.max(0, Math.min(bufferValues.length - 1, bufferSpinner.getSelectedItemPosition()))];
+            AudioBufferProfile profile = AUDIO_BUFFER_PROFILES.get(
+                Math.max(0, Math.min(AUDIO_BUFFER_PROFILES.size() - 1, bufferSpinner.getSelectedItemPosition())));
             apply.setEnabled(false);
             audioQueue.execute(() -> {
                 boolean outputChanged = engine.selectOutput(outputId);
-                int actualFrames = outputChanged ? engine.setBufferBursts(bursts) : -1;
+                int actualFrames = outputChanged ? engine.setBufferFrames(profile.frames) : -1;
                 int framesPerBurst = engine.framesPerBurst();
                 runOnUiThread(() -> {
                     apply.setEnabled(true);
                     if (outputChanged && actualFrames >= 0) {
-                        audioBufferBursts = bursts;
+                        audioBufferFrames = profile.frames;
                         getPreferences(MODE_PRIVATE).edit()
                             .putInt("audio-output-id", outputId)
-                            .putInt("audio-buffer-bursts", bursts)
+                            .putInt("audio-buffer-frames", profile.frames)
                             .apply();
-                        float latencyMs = framesPerBurst > 0 ? actualFrames * 1000f / 48000f : 0;
-                        bufferInfo.setText("Buffer aplicado: " + actualFrames + " frames · ~" + String.format(Locale.getDefault(), "%.1f", latencyMs) + " ms");
-                        setStatus("Áudio: " + outputName + " · buffer " + bursts + " burst(s)");
+                        float latencyMs = actualFrames * 1000f / 48000f;
+                        bufferInfo.setText("Aplicado: alvo " + profile.frames + " · AAudio " + actualFrames + " frames (~" + String.format(Locale.getDefault(), "%.1f", latencyMs) + " ms; burst " + framesPerBurst + ")");
+                        setStatus("Áudio: " + outputName + " · " + profile.label);
                     } else {
                         bufferInfo.setText("Não foi possível aplicar; a rota anterior foi mantida.");
                         setStatus("Falha ao aplicar a saída de áudio.");
@@ -1195,13 +1633,13 @@ public final class MainActivity extends Activity {
             });
         });
         test.setOnClickListener(view -> runAudioTest());
-        dialog.show();
+        showExpandedOptionDialog(dialog);
         if (engineReady) {
             audioQueue.execute(() -> {
                 int burst = engine.framesPerBurst();
-                int bufferFrames = burst > 0 ? burst * audioBufferBursts : 0;
+                int bufferFrames = engine.bufferSizeInFrames();
                 runOnUiThread(() -> bufferInfo.setText(bufferFrames > 0
-                    ? "Atual: " + burst + " frames/burst × " + audioBufferBursts + " = " + bufferFrames + " frames"
+                    ? "Atual: " + bufferFrames + " frames (~" + String.format(Locale.getDefault(), "%.1f", bufferFrames * 1000f / 48000f) + " ms) · quantum " + burst + " frames"
                     : "Buffer indisponível no momento."));
             });
         }
@@ -1283,6 +1721,7 @@ public final class MainActivity extends Activity {
 
     private void handleMidi(String deviceId, int status, int data1, int data2) {
         if (status >= 0xf0) return;
+        flashMidiActivity();
         int command = status & 0xf0;
         int midiChannel = status & 0x0f;
         if ((command == 0x90 && data2 > 0) && !pendingSceneLearn.isEmpty()) {
@@ -1394,10 +1833,25 @@ public final class MainActivity extends Activity {
     }
 
     private void updateMidiStatus() {
-        if (midiStatusView == null) return;
         String name = "nenhum";
         for (AndroidMidiRouter.Device device : midiDevices) if (device.id.equals(defaultMidiId)) name = device.name;
-        midiStatusView.setText("MIDI " + midiDevices.size() + " · " + name);
+        if (midiStatusView != null) midiStatusView.setText("MIDI " + midiDevices.size() + " · " + name);
+        if (midiIndicatorView != null && !midiActivityActive) {
+            midiIndicatorView.setTextColor(midiDevices.isEmpty() ? 0xff98a2b3 : 0xff12b76a);
+            midiIndicatorView.setContentDescription(midiDevices.isEmpty() ? "Nenhum controlador MIDI conectado" : "Controlador MIDI conectado");
+        }
+    }
+
+    private void flashMidiActivity() {
+        runOnUiThread(() -> {
+            if (midiIndicatorView == null) return;
+            midiActivityActive = true;
+            midiIndicatorView.setTextColor(0xff12b76a);
+            handler.postDelayed(() -> {
+                midiActivityActive = false;
+                updateMidiStatus();
+            }, 180);
+        });
     }
 
     private void startMidiWithPermission() {
@@ -1477,7 +1931,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         handler.removeCallbacks(monitorTask);
-        handler.post(monitorTask);
+        if (monitorActive) handler.post(monitorTask);
         try {
             DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(DEVICE_POLICY_SERVICE);
             if (dpm.isDeviceOwnerApp(getPackageName())) {

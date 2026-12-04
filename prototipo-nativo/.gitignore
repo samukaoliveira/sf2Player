@@ -4,3 +4,8 @@ dist/
 build-linux/
 release-linux/
 deploy/linux/build/
+android/local.properties
+android/.gradle/
+android/app/.cxx/
+android/app/build/
+raspicore/release-picore/

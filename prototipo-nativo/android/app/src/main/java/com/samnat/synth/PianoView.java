@@ -17,17 +17,22 @@ final class PianoView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Set<Integer> active = new HashSet<>();
     private final Map<Integer, Integer> pointerNotes = new HashMap<>();
-    private final int[] whiteNotes = new int[35];
+    private final int[] whiteNotes;
     private final NoteListener listener;
+    private final int firstNote;
+    private final int lastNote;
     private static final boolean[] BLACK = {false, true, false, true, false, false, true, false, true, false, true, false};
 
-    PianoView(Context context, NoteListener listener) {
+    PianoView(Context context, NoteListener listener, int octaveCount, int firstNote) {
         super(context);
         this.listener = listener;
+        this.firstNote = firstNote;
+        this.lastNote = firstNote + octaveCount * 12 - 1;
+        this.whiteNotes = new int[octaveCount * 7];
         setBackgroundColor(0xfff7f8fa);
-        setContentDescription("Teclado virtual de cinco oitavas, de Dó 2 a Si 6");
+        setContentDescription("Teclado virtual de " + octaveCount + " oitavas");
         int index = 0;
-        for (int note = 36; note <= 95; note++) if (!BLACK[note % 12]) whiteNotes[index++] = note;
+        for (int note = firstNote; note <= lastNote; note++) if (!BLACK[note % 12]) whiteNotes[index++] = note;
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
     }
 
@@ -58,7 +63,7 @@ final class PianoView extends View {
         }
         float blackWidth = whiteWidth * 0.62f;
         float blackHeight = whiteHeight * 0.63f;
-        for (int note = 36; note <= 95; note++) {
+        for (int note = firstNote; note <= lastNote; note++) {
             if (!isBlack(note)) continue;
             int whiteBefore = countWhiteNotesBefore(note);
             float boundary = whiteBefore * whiteWidth;
@@ -84,7 +89,7 @@ final class PianoView extends View {
         float blackWidth = whiteWidth * 0.62f;
         float blackHeight = whiteHeight * 0.63f;
         if (y <= blackHeight) {
-            for (int note = 36; note <= 95; note++) {
+            for (int note = firstNote; note <= lastNote; note++) {
                 if (!isBlack(note)) continue;
                 float left = countWhiteNotesBefore(note) * whiteWidth - blackWidth / 2f;
                 if (x >= left && x <= left + blackWidth) return note;

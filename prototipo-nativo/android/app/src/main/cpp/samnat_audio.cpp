@@ -22,7 +22,7 @@ constexpr size_t kAudioCommandQueueCapacity = 4096;
 constexpr size_t kAudioCommandQueueMask = kAudioCommandQueueCapacity - 1;
 constexpr size_t kRenderRingCapacityFrames = 8192;
 constexpr size_t kRenderRingMask = kRenderRingCapacityFrames - 1;
-constexpr int kRenderBlockFrames = 256;
+constexpr int kRenderBlockFrames = 64;
 constexpr int kMaxCommandsPerCallback = 256;
 static_assert((kAudioCommandQueueCapacity & kAudioCommandQueueMask) == 0,
               "Audio command queue capacity must be a power of two");
@@ -38,7 +38,9 @@ std::array<std::string, kChannels> gSoundFontPaths{};
 std::unordered_map<std::string, int> gLoadedSoundFonts;
 std::atomic<bool> gTestTone{false};
 float gTestPhase = 0.0f;
-int gBufferBursts = 1;
+int gBufferFrames = 128 * 4;
+std::atomic<int> gActualBufferFrames{0};
+std::atomic<int> gActiveVoiceCount{0};
 std::array<float, kRenderRingCapacityFrames * 2> gRenderRing{};
 std::atomic<uint64_t> gRenderWriteFrame{0};
 std::atomic<uint64_t> gRenderReadFrame{0};
@@ -194,6 +196,7 @@ void renderWorkerLoop() {
             applyAudioCommand(command);
         }
         fluid_synth_write_float(gSynth, frames, block.data(), 0, 2, block.data(), 1, 2);
+        gActiveVoiceCount.store(fluid_synth_get_active_voice_count(gSynth), std::memory_order_relaxed);
         lock.unlock();
 
         const size_t ringOffset = static_cast<size_t>(writeFrame & kRenderRingMask);
@@ -225,13 +228,11 @@ void stopRenderWorkerLocked() {
     if (gRenderWorker.joinable()) gRenderWorker.join();
 }
 
-void updateRenderTargetLocked(int32_t framesPerBurst) {
-    if (framesPerBurst <= 0) return;
-    const int requestedBursts = std::max(gBufferBursts, 2);
-    const int requestedFrames = framesPerBurst * requestedBursts;
+void updateRenderTargetLocked(int32_t requestedFrames) {
+    if (requestedFrames <= 0) return;
     const int maximumFrames = static_cast<int>(kRenderRingCapacityFrames / 2);
     gRenderTargetFrames.store(
-        std::clamp(requestedFrames, kRenderBlockFrames, maximumFrames),
+        std::clamp(requestedFrames, 1, maximumFrames),
         std::memory_order_relaxed);
 }
 
@@ -299,6 +300,8 @@ void closeLocked() {
     gSoundFonts.fill(-1);
     gSoundFontPaths.fill({});
     gLoadedSoundFonts.clear();
+    gActiveVoiceCount.store(0, std::memory_order_relaxed);
+    gActualBufferFrames.store(0, std::memory_order_relaxed);
     gTestTone.store(false, std::memory_order_relaxed);
 }
 
@@ -321,8 +324,14 @@ bool openAudioStreamLocked(int32_t deviceId) {
     }
     const int32_t burst = AAudioStream_getFramesPerBurst(gStream);
     if (burst > 0) {
-        AAudioStream_setBufferSizeInFrames(gStream, burst * gBufferBursts);
-        updateRenderTargetLocked(burst);
+        const int32_t capacity = AAudioStream_getBufferCapacityInFrames(gStream);
+        const int maximumFrames = capacity > 0 ? capacity : burst;
+        const int requestedFrames = std::clamp(
+            gBufferFrames > 0 ? gBufferFrames : burst * 2, burst, std::max(burst, maximumFrames));
+        const int actualFrames = AAudioStream_setBufferSizeInFrames(gStream, requestedFrames);
+        const int bufferFrames = actualFrames >= 0 ? actualFrames : AAudioStream_getBufferSizeInFrames(gStream);
+        gActualBufferFrames.store(bufferFrames, std::memory_order_relaxed);
+        if (bufferFrames > 0) updateRenderTargetLocked(bufferFrames);
     }
     if (AAudioStream_requestStart(gStream) != AAUDIO_OK) {
         AAudioStream_close(gStream);
@@ -332,13 +341,16 @@ bool openAudioStreamLocked(int32_t deviceId) {
     return true;
 }
 
-int32_t setBufferBurstsLocked(int bursts) {
-    gBufferBursts = std::clamp(bursts, 1, 8);
+int32_t setBufferFramesLocked(int frames) {
     if (!gStream) return 0;
     const int32_t burst = AAudioStream_getFramesPerBurst(gStream);
-    if (burst <= 0) return AAUDIO_ERROR_INTERNAL;
-    const int32_t actualFrames = AAudioStream_setBufferSizeInFrames(gStream, burst * gBufferBursts);
-    updateRenderTargetLocked(burst);
+    const int32_t capacity = AAudioStream_getBufferCapacityInFrames(gStream);
+    if (burst <= 0 || capacity <= 0) return AAUDIO_ERROR_INTERNAL;
+    const int32_t actualFrames = AAudioStream_setBufferSizeInFrames(gStream, std::clamp(frames, burst, capacity));
+    if (actualFrames < 0) return actualFrames;
+    gBufferFrames = actualFrames;
+    gActualBufferFrames.store(actualFrames, std::memory_order_relaxed);
+    updateRenderTargetLocked(actualFrames);
     return actualFrames;
 }
 
@@ -373,10 +385,12 @@ Java_com_samnat_synth_NativeAudioEngine_nativeStart(JNIEnv*, jobject) {
     gSettings = new_fluid_settings();
     if (!gSettings) return JNI_FALSE;
     fluid_settings_setnum(gSettings, "synth.sample-rate", kSampleRate);
-    fluid_settings_setnum(gSettings, "synth.gain", 0.4);
-    fluid_settings_setint(gSettings, "synth.polyphony", 256);
-    fluid_settings_setint(gSettings, "synth.reverb.active", 1);
-    fluid_settings_setint(gSettings, "synth.chorus.active", 1);
+    // Match RasPiCore headroom for layered MIDI parts and keep tails from
+    // reverb/chorus from accumulating around FluidSynth's shared voice limit.
+    fluid_settings_setnum(gSettings, "synth.gain", 0.2);
+    fluid_settings_setint(gSettings, "synth.polyphony", 160);
+    fluid_settings_setint(gSettings, "synth.reverb.active", 0);
+    fluid_settings_setint(gSettings, "synth.chorus.active", 0);
     gSynth = new_fluid_synth(gSettings);
     if (!gSynth) { closeLocked(); return JNI_FALSE; }
     gSoundFonts.fill(-1);
@@ -420,15 +434,25 @@ Java_com_samnat_synth_NativeAudioEngine_nativeSelectOutput(JNIEnv*, jobject, jin
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_samnat_synth_NativeAudioEngine_nativeSetBufferBursts(JNIEnv*, jobject, jint bursts) {
+Java_com_samnat_synth_NativeAudioEngine_nativeSetBufferFrames(JNIEnv*, jobject, jint frames) {
     std::lock_guard<std::mutex> lock(gSynthMutex);
-    return setBufferBurstsLocked(bursts);
+    return setBufferFramesLocked(frames);
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_samnat_synth_NativeAudioEngine_nativeGetFramesPerBurst(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(gSynthMutex);
     return gStream ? AAudioStream_getFramesPerBurst(gStream) : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_samnat_synth_NativeAudioEngine_nativeGetBufferSizeInFrames(JNIEnv*, jobject) {
+    return gActualBufferFrames.load(std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_samnat_synth_NativeAudioEngine_nativeGetVoiceCount(JNIEnv*, jobject) {
+    return gActiveVoiceCount.load(std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

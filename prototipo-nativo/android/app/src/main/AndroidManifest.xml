@@ -8,7 +8,9 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@drawable/samnat_logo"
         android:label="SamNat Synth"
+        android:roundIcon="@drawable/samnat_logo"
         android:usesCleartextTraffic="false"
         android:theme="@style/AppTheme">
         <activity

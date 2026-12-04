@@ -8,7 +8,8 @@ const {
   QApplication, QMainWindow, QWidget, QBoxLayout, Direction, QLabel,
   QPushButton, QSlider, QCheckBox, QFileDialog, FileMode, Orientation, QComboBox,
   QScrollArea, QLineEdit, QShortcut, QKeySequence, QProgressBar, ShortcutContext,
-  QDialog, QIcon, QSize, DialogCode, WidgetEventTypes, AlignmentFlag
+  QDialog, QIcon, QSize, DialogCode, WidgetEventTypes, AlignmentFlag,
+  QGraphicsDropShadowEffect, QColor
 } = require('@nodegui/nodegui');
 
 const CHANNELS = 8;
@@ -122,6 +123,12 @@ function button(text, handler) {
   widget.setText(text);
   widget.setMinimumHeight(COMPACT_UI ? 44 : 38);
   widget.setInlineStyle(`padding: ${COMPACT_UI ? '10px 14px' : '8px 12px'}; border: 1px solid #d8dee8; border-radius: 8px; background: #ffffff; color: #1c1e21; font-size: ${COMPACT_UI ? 14 : 13}px; font-weight: 600;`);
+  const shadow = new QGraphicsDropShadowEffect(widget);
+  shadow.setBlurRadius(5);
+  shadow.setColor(new QColor(0, 0, 0, 38));
+  shadow.setXOffset(0);
+  shadow.setYOffset(2);
+  widget.setGraphicsEffect(shadow);
   if (handler) widget.addEventListener('clicked', handler);
   return widget;
 }
@@ -479,9 +486,9 @@ function updateCompactUsage() {
 const systemUsageTimer = null;
 if (APP_LOGO_FILE) {
   const logo = new QLabel();
-  logo.setFixedSize(48, 48);
+  logo.setFixedSize(58, 58);
   logo.setScaledContents(true);
-  logo.setPixmap(new QIcon(APP_LOGO_FILE).pixmap(48, 48));
+  logo.setPixmap(new QIcon(APP_LOGO_FILE).pixmap(58, 58));
   headerLayout.addWidget(logo);
 }
 headerLayout.addWidget(titleBlock);
@@ -563,7 +570,7 @@ setButtonIcon(defaultMidiButton, 'connect');
 midiConnectionLayout.addWidget(defaultMidiButton);
 const audioOptionsButton = button('Configurações', openSettingsMenu);
 setButtonIcon(audioOptionsButton, 'settings');
-audioOptionsButton.setToolTip('Calibração, áudio, monitores, MIDI e energia');
+audioOptionsButton.setToolTip('Calibração, áudio, monitores e MIDI');
 midiConnectionLayout.addWidget(audioOptionsButton);
 layout.addWidget(midiConnectionPanel);
 
@@ -902,10 +909,6 @@ settingsMenuItem('Monitores', 'monitor', 'CPU, RAM, polifonia e latência', () =
 settingsMenuItem('Controladores MIDI', 'midi', 'Escolher e atualizar os controladores MIDI conectados', () => {
   closeSettingsMenu();
   setTimeout(openMidiSettingsDialog, 100);
-});
-settingsMenuItem('Energia', 'power', 'Desligar ou reiniciar o sistema', () => {
-  closeSettingsMenu();
-  setTimeout(openPowerDialog, 100);
 });
 if (!COMPACT_UI) keepDialogUntilFinished(settingsMenu);
 function setAudioTestStatus(message) {
@@ -2569,10 +2572,13 @@ function startTouchCalibration() {
   panel.setGeometry(0, 0, width, height);
   panel.setInlineStyle('background: #101820; color: #ffffff;');
   const instructions = new QLabel(panel);
-  instructions.setGeometry(4, 3, width - 8, 36);
+  instructions.setGeometry(4, 3, width - 8, 42);
   instructions.setInlineStyle(`background: #101820; color: white; font-size: ${COMPACT_UI ? 16 : 13}px; font-weight: bold;`);
   const marker = new QLabel(panel);
-  marker.setInlineStyle('background: #ffdc35; border: 3px solid #e62b2b; border-radius: 18px;');
+  marker.setInlineStyle('background: transparent; border: 2px solid #ffdc35; border-radius: 14px;');
+  const markerCenter = new QLabel(marker);
+  markerCenter.setGeometry(10, 10, 4, 4);
+  markerCenter.setInlineStyle('background: #ff3838; border: 1px solid #ffffff; border-radius: 3px;');
   panel.show(); panel.raise();
   // Nine fitting points cover edges and center. Four separate points test the result.
   const targets = [];
@@ -2580,18 +2586,56 @@ function startTouchCalibration() {
     targets.push({ x: Math.round((width - 1) * fx), y: Math.round((height - 1) * fy), phase: 'fit' });
   for (const [fx, fy] of [[0.27, 0.32], [0.73, 0.32], [0.27, 0.72], [0.73, 0.72]])
     targets.push({ x: Math.round((width - 1) * fx), y: Math.round((height - 1) * fy), phase: 'validate' });
-  let index = 0, poll = null, blink = null, delay = null, timeout = null, cancelShortcut = null;
+  let index = 0, poll = null, delay = null, timeout = null, cancelShortcut = null;
   const samples = [];
   const log = entry => fs.appendFileSync(logFile, JSON.stringify({ time: new Date().toISOString(), ...entry }) + '\n');
   const cleanup = () => {
-    clearInterval(poll); clearInterval(blink); clearTimeout(delay); clearTimeout(timeout);
+    clearInterval(poll); clearTimeout(delay); clearTimeout(timeout);
     for (const file of [touchActivePath, touchRequestPath, touchResponsePath]) { try { fs.unlinkSync(file); } catch (_) {} }
     if (cancelShortcut) { cancelShortcut.setEnabled(false); cancelShortcut.deleteLater(); }
     panel.hide(); panel.deleteLater(); touchCalibrationActive = false; window.update();
   };
+  const showCalibrationResult = (success, message) => {
+    const result = COMPACT_UI ? new QWidget(central) : new QDialog(window);
+    result.setWindowTitle(success ? 'Calibração aplicada' : 'Calibração não aplicada');
+    result.setInlineStyle('background: #ffffff; color: #1c1e21; border: 1px solid #d8dee8;');
+    if (COMPACT_UI) result.hide();
+    const resultLayout = new QBoxLayout(Direction.TopToBottom);
+    resultLayout.setContentsMargins(COMPACT_UI ? 18 : 22, COMPACT_UI ? 18 : 22, COMPACT_UI ? 18 : 22, COMPACT_UI ? 18 : 22);
+    resultLayout.setSpacing(12);
+    result.setLayout(resultLayout);
+    resultLayout.addWidget(label(success ? 'Calibração aplicada' : 'Calibração não aplicada', 'font-size: 18px; font-weight: 700; color: #344054;'));
+    const details = label(message, 'font-size: 14px; color: #475467;');
+    details.setWordWrap(true);
+    resultLayout.addWidget(details, 1);
+    const actions = new QWidget();
+    const actionsLayout = new QBoxLayout(Direction.LeftToRight);
+    actions.setLayout(actionsLayout);
+    actionsLayout.setContentsMargins(0, 0, 0, 0);
+    if (!success) {
+      const retry = button('Tentar novamente', () => {
+        if (COMPACT_UI) closeCompactPanel(result);
+        else result.reject();
+        result.deleteLater();
+        setTimeout(startTouchCalibration, 150);
+      });
+      actionsLayout.addWidget(retry);
+    }
+    const closeResult = button(success ? 'Fechar' : 'Entendi', () => {
+      if (COMPACT_UI) closeCompactPanel(result);
+      else result.reject();
+      result.deleteLater();
+    });
+    actionsLayout.addWidget(closeResult);
+    resultLayout.addWidget(actions);
+    if (COMPACT_UI) showCompactPanel(result);
+    else { keepDialogUntilFinished(result); showDialog(result); }
+  };
   const fail = message => {
     try { log({ event: 'cancelled', reason: message }); } catch (_) {}
-    cleanup(); status.setText(`${message} Log: ${logFile}`);
+    cleanup();
+    status.setText(`${message} Log: ${logFile}`);
+    showCalibrationResult(false, `${message}\n\nNenhuma alteração foi salva. Log: ${logFile}`);
   };
   try {
     cancelShortcut = new QShortcut(window);
@@ -2608,7 +2652,11 @@ function startTouchCalibration() {
       const validationErrors = validationPoints.map(p => touchCalibration.errorPixels(p, matrix, width, height));
       const maxFit = Math.max(...fitErrors), maxValidation = Math.max(...validationErrors);
       log({ event: 'result', matrix, fitErrorsPx: fitErrors, validationErrorsPx: validationErrors, maxFitPx: maxFit, maxValidationPx: maxValidation });
-      if (maxFit > 45 || maxValidation > 30) throw new Error(`Erro alto: ajuste ${maxFit.toFixed(1)} px; teste ${maxValidation.toFixed(1)} px.`);
+      if (maxFit > 45 || maxValidation > 30) {
+        const worstFit = fitErrors.indexOf(maxFit) + 1;
+        const worstValidation = validationErrors.indexOf(maxValidation) + 1;
+        throw new Error(`Erro alto: ponto de calibração ${worstFit}/${fitPoints.length} = ${maxFit.toFixed(1)} px; teste ${worstValidation}/${validationPoints.length} = ${maxValidation.toFixed(1)} px.`);
+      }
       if (fs.existsSync(destination)) fs.copyFileSync(destination, `${logFile}.previous-matrix`);
       const temporary = `${destination}.tmp-${process.pid}`;
       try {
@@ -2618,20 +2666,21 @@ function startTouchCalibration() {
       try { fs.writeFileSync('/tmp/samnat-touch-calibration-reload', `${process.pid}\n`); }
       catch (_) { /* Keep the saved matrix; it will be loaded at next boot. */ }
       try { log({ event: 'applied', destination }); } catch (_) { /* Matrix was already applied. */ }
-      cleanup(); status.setText(`Touch calibrado; erro máximo de teste ${maxValidation.toFixed(1)} px. Log: ${logFile}`);
+      cleanup();
+      const resultMessage = `Matriz salva. Erro máximo nos testes: ${maxValidation.toFixed(1)} px. Log: ${logFile}`;
+      status.setText(`Touch calibrado; ${resultMessage}`);
+      showCalibrationResult(true, resultMessage);
     } catch (error) { fail(`Calibração não aplicada: ${error.message}`); }
   };
   const next = () => {
     if (!touchCalibrationActive) return;
     if (index === targets.length) { finish(); return; }
     const target = targets[index];
-    const markerSize = COMPACT_UI ? 48 : 36;
+    const markerSize = 28;
     marker.setGeometry(target.x - markerSize / 2, target.y - markerSize / 2, markerSize, markerSize);
     marker.show(); marker.raise();
-    instructions.setText(`Toque no centro e solte  ${index + 1}/${targets.length}   Esc: cancelar`);
+    instructions.setText(`Encoste a ponta no centro do ponto e solte  ${index + 1}/${targets.length}   Esc: cancelar`);
     instructions.raise();
-    let visible = true;
-    blink = setInterval(() => { visible = !visible; marker.setVisible(visible); }, 500);
     const token = `${process.pid}-${Date.now()}-${index}`;
     try {
       try { fs.unlinkSync(touchResponsePath); } catch (_) {}
@@ -2645,13 +2694,13 @@ function startTouchCalibration() {
       if (fields[0] !== token || fields.length !== 6) return;
       const values = fields.slice(1).map(Number);
       if (!values.every(Number.isFinite)) { fail('Resposta inválida da ponte de touch.'); return; }
-      clearInterval(poll); clearInterval(blink); clearTimeout(timeout);
+      clearInterval(poll); clearTimeout(timeout);
       const [rawX, rawY, deviceX, deviceY, count] = values;
       const p = { phase: target.phase, rawX, rawY, targetX: target.x * 4095 / (width - 1), targetY: target.y * 4095 / (height - 1) };
       try { log({ event: 'touch', index: index + 1, phase: target.phase, targetXpx: target.x, targetYpx: target.y, deviceX, deviceY, rawX, rawY, samples: count }); }
       catch (error) { fail(`Falha ao gravar log: ${error.message}`); return; }
       samples.push(p); index++; marker.hide();
-      instructions.setText('Toque registrado. Aguarde o próximo ponto...');
+      instructions.setText('Toque registrado. Solte e aguarde o próximo ponto...');
       delay = setTimeout(next, 2000);
     }, 100);
   };
@@ -2832,9 +2881,9 @@ function installCompactUi() {
   compactHeader.setInlineStyle('background: #ffffff; border: 1px solid #e1e5eb; border-radius: 7px;');
   if (APP_LOGO_FILE) {
     const compactLogo = new QLabel();
-    compactLogo.setFixedSize(33, 33);
+    compactLogo.setFixedSize(40, 40);
     compactLogo.setScaledContents(true);
-    compactLogo.setPixmap(new QIcon(APP_LOGO_FILE).pixmap(33, 33));
+    compactLogo.setPixmap(new QIcon(APP_LOGO_FILE).pixmap(40, 40));
     compactHeaderLayout.addWidget(compactLogo);
   }
   compactHeaderLayout.addWidget(midiActivityIndicator);
@@ -2842,13 +2891,13 @@ function installCompactUi() {
   setButtonIcon(scenesButton, 'play', 14);
   scenesButton.setFixedSize(80, 46);
   scenesButton.setIconSize(new QSize(22, 22));
-  scenesButton.setInlineStyle('padding: 0; border: 1px solid #d8dee8; border-radius: 7px; background: #ffffff;');
+  scenesButton.setInlineStyle('padding: 0; border: 1px solid #2e90fa; border-radius: 7px; background: #ffffff;');
   scenesButton.setToolTip('Abrir cenas e pads MIDI');
   compactHeaderLayout.addWidget(scenesButton);
   const connectionsButton = button('', openSettingsMenu);
   setButtonIcon(connectionsButton, 'settings', 17);
   connectionsButton.setFixedSize(80, 46);
-  connectionsButton.setInlineStyle('padding: 0; border: 1px solid #d8dee8; border-radius: 7px; background: #ffffff;');
+  connectionsButton.setInlineStyle('padding: 0; border: 1px solid #fdb022; border-radius: 7px; background: #ffffff;');
   connectionsButton.setToolTip('Calibração, buffer, controladores MIDI e monitores');
   compactHeaderLayout.addWidget(connectionsButton);
   let virtualKeyboardVisible = false;
@@ -2864,7 +2913,7 @@ function installCompactUi() {
     keyboardButton.setIconSize(new QSize(53, 26));
   }
   keyboardButton.setFixedSize(80, 37);
-  keyboardButton.setInlineStyle('padding: 0; border: 1px solid #d8dee8; border-radius: 7px; background: #ffffff;');
+  keyboardButton.setInlineStyle('padding: 0; border: 1px solid #344054; border-radius: 7px; background: #ffffff;');
   keyboardButton.setToolTip('Mostrar teclado virtual');
   compactHeaderLayout.addWidget(keyboardButton);
   slotsToolbar.removeWidget(addSlotButton);
@@ -2873,7 +2922,7 @@ function installCompactUi() {
   addSlotButton.setText('');
   setButtonIcon(addSlotButton, 'add', 18);
   addSlotButton.setFixedSize(80, 46);
-  addSlotButton.setInlineStyle('padding: 0; border: 1px solid #d8dee8; border-radius: 7px; background: #ffffff;');
+  addSlotButton.setInlineStyle('padding: 0; border: 1px solid #12b76a; border-radius: 7px; background: #ffffff;');
   addSlotButton.setToolTip('Adicionar teclado/parte');
   compactHeaderLayout.addWidget(addSlotButton);
   const compactPowerButton = button('', () => shutdownButton.click());

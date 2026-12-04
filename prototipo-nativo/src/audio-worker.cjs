@@ -9,10 +9,10 @@ let audioBufferSettings = {
   periodSize: Number.parseInt(process.env.SAMNAT_AUDIO_PERIOD_SIZE, 10) || 256,
   periods: Number.parseInt(process.env.SAMNAT_AUDIO_PERIODS, 10) || 4
 };
-// FluidSynth shares this voice pool across all loaded MIDI parts. The app's
-// default MIDI route layers each incoming note across those parts, so 128
-// voices were exhausted too easily with several SF2s loaded.
-const SYNTH_POLYPHONY = 512;
+// FluidSynth shares this voice pool across all loaded MIDI parts. Keep the
+// ceiling at the measured real-time limit so FluidSynth steals lower-priority
+// voices before rendering load starts delaying incoming notes.
+const SYNTH_POLYPHONY = 160;
 // Limit the master gain to preserve headroom when MIDI parts are layered.
 const SYNTH_MASTER_GAIN = 0.2;
 const soundFonts = new Map();

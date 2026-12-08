@@ -14,6 +14,7 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
 import android.media.AudioManager;
 import android.media.AudioDeviceInfo;
 import android.media.AudioAttributes;
@@ -55,6 +56,10 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -68,6 +73,10 @@ public final class MainActivity extends Activity {
     private static final int PICK_SOUNDFONT = 4102;
     private static final int REQUEST_BLUETOOTH_MIDI = 4103;
     private static final int MAX_SLOTS = 6;
+    private static final int SCENE_CHANNEL_BANKS = 4;
+    private static final int MIDI_CHANNEL_BASE = MAX_SLOTS * SCENE_CHANNEL_BANKS;
+    private static final int MIDI_CHANNEL_COUNT = 16;
+    private static final int PICK_MIDI_FILE = 4104;
     private static final int BG = Color.rgb(232, 235, 240);
     private static final int INK = Color.rgb(34, 46, 64);
     private static final int BLUE = Color.rgb(24, 116, 232);
@@ -100,8 +109,14 @@ public final class MainActivity extends Activity {
     private final ExecutorService fileQueue = Executors.newSingleThreadExecutor();
     private final NativeAudioEngine engine = new NativeAudioEngine();
     private final List<SlotState> slots = new ArrayList<>();
+    private int activeSceneChannelBank = -1;
+    private final String[][] sceneBankMidiDeviceIds = new String[SCENE_CHANNEL_BANKS][MAX_SLOTS];
     private final Map<String, Set<Integer>> heldMidiChannels = new HashMap<>();
     private final Set<Integer> activeUiNotes = new HashSet<>();
+    private final Map<Integer, Set<Integer>> activeUiNoteChannels = new HashMap<>();
+    private final Map<Integer, Integer> externalMidiNoteCounts = new HashMap<>();
+    private final Map<Integer, Integer> fileMidiNoteCounts = new HashMap<>();
+    private final Map<Integer, Deque<Set<Integer>>> fileHeldChannels = new HashMap<>();
     private SceneStore sceneStore;
     private AndroidMidiRouter midiRouter;
     private AudioManager audioManager;
@@ -129,6 +144,7 @@ public final class MainActivity extends Activity {
     private LinearLayout scenePadList;
     private final Map<Integer, SeekBar> slotVolumeBars = new HashMap<>();
     private final Map<Integer, TextView> slotVolumeLabels = new HashMap<>();
+    private final Map<Integer, Spinner> presetSpinners = new HashMap<>();
     private EditText sceneNameInput;
     private Spinner sceneSelector;
     private Spinner globalMidiSpinner;
@@ -137,6 +153,23 @@ public final class MainActivity extends Activity {
     private TextView batteryView;
     private TextView midiStatusView;
     private PianoView pianoView;
+    private Button midiOpenButton;
+    private Button midiPlayPauseButton;
+    private Button midiPreviousBarButton;
+    private Button midiNextBarButton;
+    private Spinner midiTempoSpinner;
+    private StandardMidiFile midiSequence;
+    private String midiFileName = "";
+    private int midiEventIndex;
+    private long midiPlaybackStart;
+    private long midiStartPosition;
+    private long midiPausedPosition;
+    private int midiTempoPercent = 100;
+    private boolean midiPlaybackActive;
+    private boolean midiPlaybackPaused;
+    private boolean midiLoading;
+    private final int[] midiBankMsb = new int[MIDI_CHANNEL_COUNT];
+    private final int[] midiBankLsb = new int[MIDI_CHANNEL_COUNT];
     private TextView midiIndicatorView;
     private LinearLayout monitorDetailsView;
     private final Map<String, TextView> monitorValues = new HashMap<>();
@@ -144,6 +177,24 @@ public final class MainActivity extends Activity {
     private boolean midiActivityActive;
     private long lastCpuWallTime;
     private long lastCpuProcessTime;
+
+    private final Runnable midiPlaybackTask = new Runnable() {
+        @Override public void run() {
+            if (!midiPlaybackActive || midiSequence == null) return;
+            long elapsed = midiStartPosition + (SystemClock.uptimeMillis() - midiPlaybackStart) * midiTempoPercent / 100;
+            List<StandardMidiFile.Event> events = midiSequence.events();
+            while (midiEventIndex < events.size() && events.get(midiEventIndex).timeMillis <= elapsed) {
+                playMidiEvent(events.get(midiEventIndex++));
+            }
+            if (midiEventIndex >= events.size()) {
+                finishMidiPlayback();
+                setStatus("Reprodução MIDI finalizada · " + midiFileName);
+                return;
+            }
+            long delay = Math.max(0, events.get(midiEventIndex).timeMillis - midiStartPosition);
+            handler.postAtTime(this, midiPlaybackStart + delay * 100 / midiTempoPercent);
+        }
+    };
 
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -299,7 +350,7 @@ public final class MainActivity extends Activity {
         workParams.topMargin = dp(landscape ? 2 : 3);
         root.addView(workArea, workParams);
 
-        workArea.addView(buildScenesAndActionsArea(landscape), new LinearLayout.LayoutParams(-1, dp(landscape ? 140 : 174)));
+        workArea.addView(buildScenesAndActionsArea(landscape), new LinearLayout.LayoutParams(-1, dp(landscape ? 158 : 174)));
         workArea.addView(buildSlotsPanel(), new LinearLayout.LayoutParams(-1, 0, 1));
         if (virtualKeyboardVisible) root.addView(buildPianoPanel(), new LinearLayout.LayoutParams(-1, dp(landscape ? 116 : 146)));
         refreshSlots();
@@ -334,7 +385,7 @@ public final class MainActivity extends Activity {
         topRow.addView(statusView, new LinearLayout.LayoutParams(0, dp(50), 1));
         batteryView = text("🔋 --%", 10, INK, true);
         topRow.addView(batteryView, new LinearLayout.LayoutParams(dp(48), dp(50)));
-        FrameLayout exitButton = headerGlyphTile(new ExitGlyph(this), "Sair do app", this::confirmExit);
+        FrameLayout exitButton = headerGlyphTile(new PowerGlyph(this), "Sair do app", this::confirmExit);
         LinearLayout.LayoutParams exitParams = new LinearLayout.LayoutParams(dp(50), dp(50));
         exitParams.leftMargin = dp(3);
         topRow.addView(exitButton, exitParams);
@@ -358,12 +409,16 @@ public final class MainActivity extends Activity {
         view.setMinimumHeight(dp(48));
         view.setPadding(dp(4), 0, dp(4), 0);
         if ("Cenas".equals(label)) view.setTextColor(0xff1874e8);
-        if ("Add".equals(label)) view.setTextColor(0xff12a150);
+        if ("Add".equals(label)) {
+            view.setTextColor(0xff12a150);
+            view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        }
         if ("Config".equals(label)) {
-            android.text.SpannableString styled = new android.text.SpannableString(glyph + "   " + label);
-            styled.setSpan(new android.text.style.RelativeSizeSpan(2f), 0, glyph.length(),
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            view.setText(styled);
+            view.setText(label);
+            view.setTextSize(16);
+            view.setGravity(Gravity.CENTER);
+            view.setCompoundDrawablePadding(dp(2));
+            view.setCompoundDrawablesRelative(new GlyphDrawable(glyph, INK, dp(30), dp(36)), null, null, null);
         }
         return view;
     }
@@ -376,6 +431,9 @@ public final class MainActivity extends Activity {
 
         LinearLayout scenes = new LinearLayout(this);
         scenes.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout heading = new LinearLayout(this);
+        heading.setOrientation(LinearLayout.HORIZONTAL);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
         Button title = button("Cenas", "Abrir gerenciamento de cenas", this::showScenesWindow);
         title.setTextColor(0xff1874e8);
         title.setTextSize(15);
@@ -386,10 +444,56 @@ public final class MainActivity extends Activity {
         title.setMinimumHeight(dp(landscape ? 27 : 30));
         title.setBackground(new android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x221874e8), null, null));
-        scenes.addView(title, new LinearLayout.LayoutParams(-1, dp(landscape ? 27 : 30)));
+        heading.addView(title, new LinearLayout.LayoutParams(0, dp(landscape ? 27 : 30), 1));
+        scenes.addView(heading, new LinearLayout.LayoutParams(-1, dp(landscape ? 27 : 30)));
         quickSceneList = new LinearLayout(this);
         quickSceneList.setOrientation(LinearLayout.VERTICAL);
-        scenes.addView(quickSceneList, new LinearLayout.LayoutParams(-1, 0, 1));
+        scenes.addView(quickSceneList, new LinearLayout.LayoutParams(-1, dp(landscape ? 78 : 98)));
+
+        LinearLayout transport = new LinearLayout(this);
+        transport.setGravity(Gravity.CENTER_VERTICAL);
+        transport.setOrientation(LinearLayout.HORIZONTAL);
+        int controlHeight = landscape ? 30 : 32;
+        midiPreviousBarButton = transportButton("|◀", "Voltar um compasso", () -> seekMidiMeasure(-1), controlHeight, landscape);
+        transport.addView(midiPreviousBarButton, new LinearLayout.LayoutParams(dp(landscape ? 36 : 38), dp(controlHeight)));
+        midiOpenButton = transportButton("♫", "Abrir arquivo MIDI", this::chooseMidiFile, controlHeight, landscape);
+        midiOpenButton.setTextColor(BLUE);
+        LinearLayout.LayoutParams openMidiParams = new LinearLayout.LayoutParams(dp(landscape ? 36 : 38), dp(controlHeight));
+        openMidiParams.leftMargin = dp(3);
+        transport.addView(midiOpenButton, openMidiParams);
+        midiPlayPauseButton = transportButton(midiPlaybackActive ? "Ⅱ" : "▶", midiPlaybackActive ? "Pausar MIDI" : "Reproduzir MIDI", this::toggleMidiPlayback, controlHeight, landscape);
+        LinearLayout.LayoutParams playParams = new LinearLayout.LayoutParams(dp(landscape ? 38 : 40), dp(controlHeight));
+        playParams.leftMargin = dp(3);
+        transport.addView(midiPlayPauseButton, playParams);
+        midiNextBarButton = transportButton("▶|", "Avançar um compasso", () -> seekMidiMeasure(1), controlHeight, landscape);
+        LinearLayout.LayoutParams nextParams = new LinearLayout.LayoutParams(dp(landscape ? 36 : 38), dp(controlHeight));
+        nextParams.leftMargin = dp(3);
+        transport.addView(midiNextBarButton, nextParams);
+        midiTempoSpinner = new Spinner(this);
+        List<String> tempoOptions = new ArrayList<>();
+        for (int tenths = 5; tenths <= 20; tenths++) tempoOptions.add(String.format(Locale.US, "%.1f", tenths / 10f));
+        ArrayAdapter<String> tempoAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, tempoOptions);
+        tempoAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        midiTempoSpinner.setAdapter(tempoAdapter);
+        midiTempoSpinner.setSelection(Math.max(0, Math.min(15, midiTempoPercent / 10 - 5)));
+        midiTempoSpinner.setContentDescription("Velocidade de reprodução MIDI, de 0.5 a 2.0 vezes");
+        midiTempoSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                int newTempo = (position + 5) * 10;
+                if (newTempo == midiTempoPercent) return;
+                long currentPosition = currentMidiPosition();
+                midiTempoPercent = newTempo;
+                if (midiPlaybackActive) restartMidiClock(currentPosition);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        LinearLayout.LayoutParams tempoParams = new LinearLayout.LayoutParams(dp(landscape ? 76 : 72), dp(controlHeight));
+        tempoParams.leftMargin = dp(4);
+        transport.addView(midiTempoSpinner, tempoParams);
+        LinearLayout.LayoutParams transportParams = new LinearLayout.LayoutParams(-1, dp(controlHeight));
+        transportParams.topMargin = dp(landscape ? 2 : 3);
+        scenes.addView(transport, transportParams);
+        updateMidiTransport();
         LinearLayout.LayoutParams scenesParams = new LinearLayout.LayoutParams(0, -1, 2.2f);
         scenesParams.rightMargin = dp(8);
         area.addView(scenes, scenesParams);
@@ -419,12 +523,22 @@ public final class MainActivity extends Activity {
         return area;
     }
 
+    private Button transportButton(String glyph, String description, Runnable action, int height, boolean landscape) {
+        Button control = button(glyph, description, action);
+        control.setTextSize(landscape ? 14 : 15);
+        control.setTextColor(BLUE);
+        control.setMinHeight(dp(height));
+        control.setMinimumHeight(dp(height));
+        control.setPadding(0, 0, 0, 0);
+        return control;
+    }
+
     private void refreshQuickSceneButtons() {
         if (quickSceneList == null || sceneStore == null) return;
         quickSceneList.removeAllViews();
         List<SynthScene> scenes = sceneStore.read();
         java.util.Collections.sort(scenes, (a, b) -> Integer.compare(sceneUseCount(b.name), sceneUseCount(a.name)));
-        int count = Math.min(4, scenes.size());
+        int count = Math.min(3, scenes.size());
         boolean landscape = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         int rowHeight = landscape ? 25 : 31;
         for (int i = 0; i < count; i++) {
@@ -521,26 +635,47 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private final class ExitGlyph extends View {
+    private final class PowerGlyph extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        ExitGlyph(Context context) { super(context); }
+        PowerGlyph(Context context) { super(context); }
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float scale = Math.min(getWidth(), getHeight()) / 56f;
+            float scale = Math.min(getWidth(), getHeight()) / 32f * 0.7f;
             canvas.save();
-            canvas.translate((getWidth() - 56f * scale) / 2f, (getHeight() - 56f * scale) / 2f);
+            canvas.translate((getWidth() - 32f * scale) / 2f, (getHeight() - 32f * scale) / 2f);
             canvas.scale(scale, scale);
-            paint.setColor(0xffd92d3f);
+            paint.setColor(0xffb42318);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3.2f);
+            paint.setStrokeWidth(2.5f);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
-            canvas.drawRoundRect(new RectF(8, 8, 31, 48), 3, 3, paint);
-            canvas.drawLine(35, 28, 49, 28, paint);
-            canvas.drawLine(43, 21, 50, 28, paint);
-            canvas.drawLine(43, 35, 50, 28, paint);
+            canvas.drawLine(16, 3, 16, 16, paint);
+            canvas.drawArc(new RectF(4, 4, 28, 28), 225, -270, false, paint);
             canvas.restore();
         }
+    }
+
+    private final class GlyphDrawable extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final String glyph;
+        GlyphDrawable(String glyph, int color, int iconSize, int boxSize) {
+            this.glyph = glyph;
+            paint.setColor(color);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(iconSize);
+            setBounds(0, 0, boxSize, boxSize);
+        }
+        @Override public void draw(Canvas canvas) {
+            android.graphics.Rect bounds = getBounds();
+            Paint.FontMetrics metrics = paint.getFontMetrics();
+            float baseline = bounds.exactCenterY() - (metrics.ascent + metrics.descent) / 2f;
+            canvas.drawText(glyph, bounds.exactCenterX(), baseline, paint);
+        }
+        @Override public int getIntrinsicWidth() { return getBounds().width(); }
+        @Override public int getIntrinsicHeight() { return getBounds().height(); }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
+        @Override public void setColorFilter(android.graphics.ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
     private void showSettingsMenu() {
@@ -628,10 +763,10 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(14), dp(4), dp(14), dp(4));
         content.addView(text("Controlador padrão", 13, INK, true));
         globalMidiSpinner = new Spinner(this);
-        content.addView(globalMidiSpinner, topMargin(dp(8)));
+        content.addView(outlinedSelect(globalMidiSpinner), topMargin(dp(8)));
         content.addView(text("Roteamento das notas", 13, INK, true), topMargin(dp(16)));
         routeSpinner = new Spinner(this);
-        content.addView(routeSpinner, topMargin(dp(8)));
+        content.addView(outlinedSelect(routeSpinner), topMargin(dp(8)));
         midiStatusView = text("MIDI: buscando…", 12, 0xff667085, false);
         content.addView(midiStatusView, topMargin(dp(8)));
         refreshMidiControls();
@@ -821,7 +956,7 @@ public final class MainActivity extends Activity {
         LinearLayout selectRow = new LinearLayout(this);
         selectRow.setGravity(Gravity.CENTER_VERTICAL);
         sceneSelector = new Spinner(this);
-        selectRow.addView(sceneSelector, new LinearLayout.LayoutParams(0, dp(44), 1));
+        selectRow.addView(outlinedSelect(sceneSelector), new LinearLayout.LayoutParams(0, dp(50), 1));
         Button load = button("▶", "Carregar cena selecionada", () -> {
             Object selected = sceneSelector.getSelectedItem();
             if (selected != null) loadScene(((SceneChoice) selected).name);
@@ -861,16 +996,23 @@ public final class MainActivity extends Activity {
         pianoView = new PianoView(this, new PianoView.NoteListener() {
             @Override public void noteOn(int note) {
                 activeUiNotes.add(note);
-                pianoView.setNoteActive(note, true);
-                sendNoteToActiveSlots(note, 100);
+                refreshPianoNote(note);
+                Set<Integer> channels = new HashSet<>();
+                for (SlotState slot : slots) if (slot.loaded) {
+                    engine.noteOn(slot.channel, note, 100);
+                    channels.add(slot.channel);
+                }
+                activeUiNoteChannels.put(note, channels);
                 setStatus("Nota " + noteName(note) + " · teclado virtual");
             }
             @Override public void noteOff(int note) {
                 activeUiNotes.remove(note);
-                pianoView.setNoteActive(note, false);
-                for (SlotState slot : slots) if (slot.loaded) engine.noteOff(slot.channel, note);
+                refreshPianoNote(note);
+                Set<Integer> channels = activeUiNoteChannels.remove(note);
+                if (channels != null) for (Integer channel : channels) engine.noteOff(channel, note);
             }
         }, octaveCount, firstNote);
+        for (int note = 0; note <= 127; note++) refreshPianoNote(note);
         LinearLayout.LayoutParams keysParams = new LinearLayout.LayoutParams(-1, 0, 1);
         keysParams.topMargin = dp(4);
         panel.addView(pianoView, keysParams);
@@ -908,7 +1050,7 @@ public final class MainActivity extends Activity {
         boolean landscape = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         for (SlotState slot : slots) {
             LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(landscape ? 94 : 100));
-            if (slot.channel > 0) rowParams.topMargin = dp(8);
+            if (slot.slotIndex > 0) rowParams.topMargin = dp(8);
             slotList.addView(buildSlotRow(slot, landscape), rowParams);
         }
     }
@@ -921,17 +1063,17 @@ public final class MainActivity extends Activity {
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         String name = slot.soundFontName == null || slot.soundFontName.isEmpty()
-            ? "Parte " + (slot.channel + 1) + " · sem timbre"
+            ? "Parte " + (slot.slotIndex + 1) + " · sem timbre"
             : slot.soundFontName.replaceFirst("(?i)\\.sf2$", "");
         TextView title = text(categoryIcon(slot.soundFontName) + "  " + name, landscape ? 14 : 15,
             slot.loadError.isEmpty() ? INK : 0xffb42318, true);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleRow.addView(title, new LinearLayout.LayoutParams(0, dp(42), 1));
-        Button settings = smallIconButton("⚙", "Configurações da parte " + (slot.channel + 1), () -> openSlotSettings(slot));
+        Button settings = smallIconButton("⚙", "Configurações da parte " + (slot.slotIndex + 1), () -> openSlotSettings(slot));
         settings.setTextSize(22);
         titleRow.addView(settings, new LinearLayout.LayoutParams(dp(50), dp(42)));
-        Button remove = smallIconButton("🗑", "Remover parte " + (slot.channel + 1), () -> removeSlot(slot.channel));
+        Button remove = smallIconButton("🗑", "Remover parte " + (slot.slotIndex + 1), () -> removeSlot(slot.slotIndex));
         remove.setTextSize(20);
         remove.setEnabled(slots.size() > 1);
         LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(dp(50), dp(42));
@@ -948,7 +1090,7 @@ public final class MainActivity extends Activity {
         SeekBar volume = new SeekBar(this);
         volume.setMax(100);
         volume.setProgress(slot.volume);
-        volume.setContentDescription("Volume da parte " + (slot.channel + 1));
+        volume.setContentDescription("Volume da parte " + (slot.slotIndex + 1));
         slotVolumeBars.put(slot.channel, volume);
         volumeRow.addView(volume, new LinearLayout.LayoutParams(0, dp(42), 1));
         volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -963,8 +1105,8 @@ public final class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
         Button learn = button("CC", "Associar um controle MIDI ao volume", () -> {
-            pendingVolumeLearnChannel = slot.channel;
-            setStatus("MIDI Learn · mova o controle de volume da parte " + (slot.channel + 1));
+            pendingVolumeLearnChannel = slot.slotIndex;
+            setStatus("MIDI Learn · mova o controle de volume da parte " + (slot.slotIndex + 1));
         });
         learn.setTextSize(16);
         LinearLayout.LayoutParams learnParams = new LinearLayout.LayoutParams(dp(50), dp(42));
@@ -979,7 +1121,7 @@ public final class MainActivity extends Activity {
     private void openSlotSettings(SlotState slot) {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(12), dp(4), dp(12), dp(4));
+        content.setPadding(dp(18), dp(10), dp(18), dp(10));
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content);
@@ -987,29 +1129,72 @@ public final class MainActivity extends Activity {
         TextView soundFontStatus = text(slot.loading ? "Carregando timbre…" : slot.loaded ? slot.soundFontName :
             (slot.soundFontName.isEmpty() ? "Nenhum SoundFont escolhido" : slot.soundFontName + " · não carregado"),
             12, slot.loadError.isEmpty() ? 0xff475467 : 0xffb42318, false);
-        content.addView(soundFontStatus, new LinearLayout.LayoutParams(-1, dp(36)));
-        LinearLayout soundFontButtons = new LinearLayout(this);
-        soundFontButtons.addView(button("＋ Arquivo", "Importar arquivo SF2", () -> {
-            chooseSoundFont(slot.channel);
-        }), new LinearLayout.LayoutParams(0, dp(38), 1));
-        LinearLayout.LayoutParams catalogParams = new LinearLayout.LayoutParams(0, dp(38), 1);
-        catalogParams.leftMargin = dp(5);
-        soundFontButtons.addView(button("☁ Catálogo", "Baixar SoundFont do catálogo", () -> openSoundFontCatalog(slot.channel)), catalogParams);
-        content.addView(soundFontButtons);
-
-        Spinner librarySpinner = new Spinner(this);
+        content.addView(soundFontStatus, new LinearLayout.LayoutParams(-1, dp(40)));
+        content.addView(text("CATEGORIA", 11, 0xff475467, true), topMargin(dp(8)));
         List<SoundFontChoice> library = soundFontChoices();
-        ArrayAdapter<SoundFontChoice> libraryAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, library);
+        List<String> categories = new ArrayList<>();
+        for (int i = 1; i < library.size(); i++) {
+            String category = library.get(i).category;
+            if (!category.isEmpty() && !categories.contains(category)) categories.add(category);
+        }
+        Collections.sort(categories, String.CASE_INSENSITIVE_ORDER);
+        categories.add(0, "Selecione uma categoria");
+        String currentCategory = "";
+        String currentFileName = slot.soundFontName;
+        for (int i = 1; i < library.size(); i++) {
+            SoundFontChoice choice = library.get(i);
+            if (choice.file.getAbsolutePath().equals(slot.soundFontPath)
+                    || choice.file.getName().equalsIgnoreCase(slot.soundFontName)) {
+                currentCategory = choice.category;
+                currentFileName = choice.file.getName();
+                break;
+            }
+        }
+        final String initialSoundFontName = currentFileName;
+
+        Spinner categorySpinner = new Spinner(this);
+        ArrayAdapter<String> categoryAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, categories);
+        categoryAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        categorySpinner.setAdapter(categoryAdapter);
+        int selectedCategory = categories.indexOf(currentCategory);
+        categorySpinner.setSelection(Math.max(0, selectedCategory));
+        content.addView(outlinedSelect(categorySpinner), topMargin(dp(5)));
+
+        content.addView(text("TIMBRE", 11, 0xff475467, true), topMargin(dp(10)));
+        Spinner librarySpinner = new Spinner(this);
+        List<SoundFontChoice> filteredChoices = new ArrayList<>();
+        ArrayAdapter<SoundFontChoice> libraryAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, filteredChoices);
         libraryAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         librarySpinner.setAdapter(libraryAdapter);
-        int librarySelection = 0;
-        for (int i = 1; i < library.size(); i++) if (library.get(i).file.getAbsolutePath().equals(slot.soundFontPath)) librarySelection = i;
-        librarySpinner.setSelection(librarySelection);
+        Runnable[] updateSoundFontChoices = new Runnable[1];
+        updateSoundFontChoices[0] = () -> {
+            String category = String.valueOf(categorySpinner.getSelectedItem());
+            filteredChoices.clear();
+            filteredChoices.add(new SoundFontChoice(null));
+            for (int i = 1; i < library.size(); i++) {
+                SoundFontChoice choice = library.get(i);
+                if (choice.category.equals(category)) filteredChoices.add(choice);
+            }
+            libraryAdapter.notifyDataSetChanged();
+            int selected = 0;
+            for (int i = 1; i < filteredChoices.size(); i++) {
+                SoundFontChoice choice = filteredChoices.get(i);
+                if (choice.file.getName().equalsIgnoreCase(initialSoundFontName)) { selected = i; break; }
+            }
+            librarySpinner.setSelection(selected);
+        };
+        categorySpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                updateSoundFontChoices[0].run();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
         librarySpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
-                if (position <= 0 || position >= library.size()) return;
-                SoundFontChoice selected = library.get(position);
-                if (selected.file.getAbsolutePath().equals(slot.soundFontPath)) return;
+                if (position <= 0 || position >= filteredChoices.size()) return;
+                SoundFontChoice selected = filteredChoices.get(position);
+                if (selected.file.getAbsolutePath().equals(slot.soundFontPath)
+                        || selected.file.getName().equalsIgnoreCase(slot.soundFontName)) return;
                 slot.soundFontPath = selected.file.getAbsolutePath();
                 slot.soundFontName = selected.file.getName();
                 slot.loadError = "";
@@ -1018,8 +1203,10 @@ public final class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
-        content.addView(librarySpinner, topMargin(dp(3)));
+        content.addView(outlinedSelect(librarySpinner), topMargin(dp(5)));
+        updateSoundFontChoices[0].run();
 
+        content.addView(text("PRESET", 11, 0xff475467, true), topMargin(dp(12)));
         Spinner presetSpinner = new Spinner(this);
         presetSpinner.setEnabled(slot.loaded);
         List<String> presets = slot.loaded ? readPresetList(slot) : new ArrayList<>();
@@ -1035,32 +1222,60 @@ public final class MainActivity extends Activity {
         presetSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
                 if (!slot.loaded) return;
-                int[] selected = parsePreset(presets.get(position));
+                String selectedPresetName = String.valueOf(parent.getItemAtPosition(position));
+                int[] selected = parsePreset(selectedPresetName);
                 slot.bank = selected[0]; slot.program = selected[1];
-                slot.presetName = presets.get(position);
+                slot.presetName = selectedPresetName;
                 engine.setProgram(slot.channel, slot.bank, slot.program);
+                applySlotGenerators(slot);
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
-        content.addView(presetSpinner, topMargin(dp(2)));
+        presetSpinners.put(slot.channel, presetSpinner);
+        content.addView(outlinedSelect(presetSpinner), topMargin(dp(5)));
 
-        content.addView(controlRow("Reverb " + slot.reverb + "%", slot.reverb, value -> {
+        View reverbRow = controlRow("Reverb", slot.reverb, value -> value + "%", value -> {
             slot.reverb = value;
             if (slot.loaded) engine.setReverb(slot.channel, value);
-        }));
-        content.addView(controlRow("Chorus " + slot.chorus + "%", slot.chorus, value -> {
+        });
+        content.addView(reverbRow, topMargin(dp(12)));
+        View chorusRow = controlRow("Chorus", slot.chorus, value -> value + "%", value -> {
             slot.chorus = value;
             if (slot.loaded) engine.setChorus(slot.channel, value);
-        }));
+        });
+        content.addView(chorusRow, topMargin(dp(8)));
+
+        content.addView(text("ENVELOPE E FILTRO · ×1 mantém o timbre original", 11, 0xff475467, true), topMargin(dp(12)));
+        content.addView(controlRow("Attack", slot.attack, this::envelopeFactorLabel, value -> {
+            slot.attack = value; setSlotGenerator(slot, 34, timeFactorOffset(value));
+        }), topMargin(dp(8)));
+        content.addView(controlRow("Decay", slot.decay, this::envelopeFactorLabel, value -> {
+            slot.decay = value; setSlotGenerator(slot, 36, timeFactorOffset(value));
+        }), topMargin(dp(8)));
+        content.addView(controlRow("Sustain", slot.sustain, this::sustainLevelLabel, value -> {
+            slot.sustain = value; setSlotGenerator(slot, 37, (value - 50) * 480);
+        }), topMargin(dp(8)));
+        content.addView(controlRow("Release", slot.release, this::envelopeFactorLabel, value -> {
+            slot.release = value; setSlotGenerator(slot, 38, timeFactorOffset(value));
+        }), topMargin(dp(8)));
+        content.addView(controlRow("Filtro", slot.filterCutoff, this::envelopeFactorLabel, value -> {
+            slot.filterCutoff = value; setSlotGenerator(slot, 8, timeFactorOffset(value));
+        }), topMargin(dp(8)));
+        content.addView(controlRow("Ressonância", slot.resonance, this::decibelOffsetLabel, value -> {
+            slot.resonance = value; setSlotGenerator(slot, 9, (value - 50) * 480);
+        }), topMargin(dp(8)));
 
         LinearLayout options = new LinearLayout(this);
         options.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams optionsParams = new LinearLayout.LayoutParams(-1, dp(58));
+        optionsParams.topMargin = dp(12);
+        content.addView(options, optionsParams);
         CheckBox modulation = new CheckBox(this);
         modulation.setText("Modulação");
         modulation.setTextSize(11);
         modulation.setChecked(slot.modulationEnabled);
         modulation.setOnCheckedChangeListener((button, checked) -> slot.modulationEnabled = checked);
-        options.addView(modulation, new LinearLayout.LayoutParams(0, dp(38), 1));
+        options.addView(modulation, new LinearLayout.LayoutParams(0, dp(58), 1));
         Spinner controllerSpinner = new Spinner(this);
         List<AndroidMidiRouter.Device> choices = midiChoices();
         ArrayAdapter<AndroidMidiRouter.Device> controllerAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, choices);
@@ -1075,66 +1290,100 @@ public final class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
-        options.addView(controllerSpinner, new LinearLayout.LayoutParams(0, dp(38), 1.35f));
+        options.addView(outlinedSelect(controllerSpinner), new LinearLayout.LayoutParams(0, dp(58), 1.35f));
         Button learn = button(slot.volumeCc == null ? "MIDI Learn" : "CC " + slot.volumeCc, "Associar um controle MIDI ao volume", () -> {
-            pendingVolumeLearnChannel = slot.channel;
-            setStatus("MIDI Learn · mova o controle de volume da parte " + (slot.channel + 1));
+            pendingVolumeLearnChannel = slot.slotIndex;
+            setStatus("MIDI Learn · mova o controle de volume da parte " + (slot.slotIndex + 1));
         });
-        LinearLayout.LayoutParams learnParams = new LinearLayout.LayoutParams(-2, dp(38));
-        learnParams.leftMargin = dp(4);
+        LinearLayout.LayoutParams learnParams = new LinearLayout.LayoutParams(-2, dp(54));
+        learnParams.leftMargin = dp(8);
         options.addView(learn, learnParams);
-        content.addView(options);
 
-        TextView memory = text(slot.loading ? "Carregando timbre na memória…" : slot.loaded ? "Timbre na memória · 100% estimado" : slot.loadError.isEmpty() ? "Timbre na memória · 0%" : slot.loadError, 10, slot.loadError.isEmpty() ? 0xff667085 : 0xffb42318, false);
-        content.addView(memory);
-        if (slot.loading) {
-            ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-            progress.setIndeterminate(true);
-            content.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
-        }
-        LinearLayout actions = new LinearLayout(this);
-        Button test = button("♫ Testar", "Tocar uma nota curta desta parte", () -> {
-            if (!slot.loaded) { chooseSoundFont(slot.channel); return; }
-            engine.noteOn(slot.channel, 60, 95);
-            handler.postDelayed(() -> engine.noteOff(slot.channel, 60), 700);
-        });
-        actions.addView(test, new LinearLayout.LayoutParams(0, dp(38), 1));
-        if (slots.size() > 1) {
-            LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(0, dp(38), 1);
-            removeParams.leftMargin = dp(5);
-            actions.addView(button("− Remover parte", "Remover esta parte", () -> removeSlot(slot.channel)), removeParams);
-        }
-        LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, dp(38));
-        actionParams.topMargin = dp(4);
-        content.addView(actions, actionParams);
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setTitle("Parte " + (slot.channel + 1) + " · configurações")
+            .setTitle("Parte " + (slot.slotIndex + 1) + " · configurações")
             .setView(scroll)
             .setNegativeButton("Fechar", null)
             .create();
+        dialog.setOnDismissListener(ignored -> {
+            if (presetSpinners.get(slot.channel) == presetSpinner) presetSpinners.remove(slot.channel);
+        });
         showExpandedOptionDialog(dialog);
+        Window window = dialog.getWindow();
+        if (window != null) window.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.98f),
+            (int) (getResources().getDisplayMetrics().heightPixels * 0.94f));
+    }
+
+    private FrameLayout outlinedSelect(Spinner spinner) {
+        FrameLayout outline = new FrameLayout(this);
+        outline.setBackground(round(Color.WHITE, 0xff98a2b3, 9));
+        outline.setMinimumHeight(dp(56));
+        spinner.setBackgroundColor(Color.TRANSPARENT);
+        spinner.setPadding(dp(12), 0, dp(34), 0);
+        FrameLayout.LayoutParams spinnerParams = new FrameLayout.LayoutParams(-1, -1);
+        spinnerParams.rightMargin = dp(2);
+        outline.addView(spinner, spinnerParams);
+        TextView arrow = text("⌄", 20, 0xff475467, true);
+        arrow.setGravity(Gravity.CENTER);
+        arrow.setClickable(false);
+        arrow.setFocusable(false);
+        FrameLayout.LayoutParams arrowParams = new FrameLayout.LayoutParams(dp(36), -1, Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        outline.addView(arrow, arrowParams);
+        return outline;
     }
 
     private interface ValueChanged { void changed(int value); }
+    private interface ValueLabel { String format(int value); }
 
-    private View controlRow(String label, int value, ValueChanged listener) {
+    private View controlRow(String label, int value, ValueLabel formatter, ValueChanged listener) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView caption = text(label, 10, 0xff475467, false);
-        row.addView(caption, new LinearLayout.LayoutParams(dp(90), dp(30)));
+        TextView caption = text(label + " " + formatter.format(value), 14, INK, true);
+        caption.setSingleLine(true);
+        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(caption, new LinearLayout.LayoutParams(dp(126), dp(42)));
         SeekBar seek = new SeekBar(this);
         seek.setMax(100);
         seek.setProgress(value);
-        row.addView(seek, new LinearLayout.LayoutParams(0, dp(30), 1));
+        row.addView(seek, new LinearLayout.LayoutParams(0, dp(42), 1));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                caption.setText(label.substring(0, label.indexOf(' ')) + " " + progress + "%");
+                caption.setText(label + " " + formatter.format(progress));
                 if (fromUser) listener.changed(progress);
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { }
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
         return row;
+    }
+
+    private String envelopeFactorLabel(int value) {
+        double factor = Math.pow(2.0, (value - 50) / 25.0);
+        return "×" + String.format(Locale.getDefault(), "%.2f", factor);
+    }
+
+    private String decibelOffsetLabel(int value) {
+        double db = (value - 50) * 0.48;
+        return (db > 0 ? "+" : "") + String.format(Locale.getDefault(), "%.1f dB", db);
+    }
+
+    private String sustainLevelLabel(int value) {
+        double db = (50 - value) * 0.48;
+        return (db > 0 ? "+" : "") + String.format(Locale.getDefault(), "%.1f dB", db);
+    }
+
+    private int timeFactorOffset(int value) { return (value - 50) * 48 * 100; }
+
+    private void setSlotGenerator(SlotState slot, int generator, int hundredths) {
+        if (slot.loaded) engine.setGeneratorOffset(slot.channel, generator, hundredths);
+    }
+
+    private void applySlotGenerators(SlotState slot) {
+        setSlotGenerator(slot, 34, timeFactorOffset(slot.attack));
+        setSlotGenerator(slot, 36, timeFactorOffset(slot.decay));
+        setSlotGenerator(slot, 37, (slot.sustain - 50) * 480);
+        setSlotGenerator(slot, 38, timeFactorOffset(slot.release));
+        setSlotGenerator(slot, 8, timeFactorOffset(slot.filterCutoff));
+        setSlotGenerator(slot, 9, (slot.resonance - 50) * 480);
     }
 
     private void loadInitialScene() {
@@ -1151,15 +1400,23 @@ public final class MainActivity extends Activity {
         getPreferences(MODE_PRIVATE).edit()
             .putInt("scene-use-count:" + name, sceneUseCount(name) + 1)
             .apply();
-        releaseVirtualKeyboardNotes();
-        for (int channel = 0; channel < MAX_SLOTS; channel++) engine.clearChannel(channel);
-        heldMidiChannels.clear();
+        // Leave previous-scene voices and held note routes alive. Their note-off
+        // events still go to the channels that received the corresponding note-on.
         slotPresets.clear();
+        presetSpinners.clear();
         slots.clear();
+        activeSceneChannelBank = (activeSceneChannelBank + 1) % SCENE_CHANNEL_BANKS;
+        int channelBase = activeSceneChannelBank * MAX_SLOTS;
+        // Reuse only this older bank; the immediately previous scene stays on
+        // its own channels while its notes finish their release envelopes.
+        for (int i = 0; i < MAX_SLOTS; i++) engine.clearChannel(channelBase + i);
+        for (int i = 0; i < MAX_SLOTS; i++) sceneBankMidiDeviceIds[activeSceneChannelBank][i] = "";
         int count = Math.max(1, Math.min(MAX_SLOTS, scene.slots.size()));
         for (int i = 0; i < count; i++) {
             SlotState slot = scene.slots.get(i).copy();
-            slot.channel = i;
+            slot.slotIndex = i;
+            slot.channel = channelBase + i;
+            sceneBankMidiDeviceIds[activeSceneChannelBank][i] = slot.controllerId.isEmpty() ? defaultMidiId : slot.controllerId;
             if (slot.soundFontPath.isEmpty() || !new File(slot.soundFontPath).isFile()) {
                 File local = findLocalSoundFont(slot.soundFontName);
                 if (local != null) slot.soundFontPath = local.getAbsolutePath();
@@ -1172,15 +1429,20 @@ public final class MainActivity extends Activity {
         setStatus("Cena “" + scene.name + "” carregada.");
         for (SlotState slot : slots) {
             if (!slot.soundFontPath.isEmpty()) loadSoundFont(slot, false);
-            else if (!slot.soundFontName.isEmpty()) setStatus("Cena pronta; importe “" + slot.soundFontName + "” para ativar a parte " + (slot.channel + 1) + ".");
+            else if (!slot.soundFontName.isEmpty()) setStatus("Cena pronta; importe “" + slot.soundFontName + "” para ativar a parte " + (slot.slotIndex + 1) + ".");
         }
     }
 
     private void newScene() {
         if (scenesDialog != null) scenesDialog.dismiss();
         releaseVirtualKeyboardNotes();
-        for (int channel = 0; channel < MAX_SLOTS; channel++) engine.clearChannel(channel);
+        for (int channel = 0; channel < MIDI_CHANNEL_BASE; channel++) engine.clearChannel(channel);
+        activeSceneChannelBank = 0;
+        for (int bank = 0; bank < SCENE_CHANNEL_BANKS; bank++) {
+            for (int part = 0; part < MAX_SLOTS; part++) sceneBankMidiDeviceIds[bank][part] = "";
+        }
         slotPresets.clear();
+        presetSpinners.clear();
         slots.clear();
         slots.add(new SlotState(0));
         currentSceneName = "";
@@ -1260,15 +1522,22 @@ public final class MainActivity extends Activity {
 
     private void addSlot() {
         if (slots.size() >= MAX_SLOTS) { Toast.makeText(this, "Limite de seis partes", Toast.LENGTH_SHORT).show(); return; }
-        slots.add(new SlotState(slots.size()));
+        SlotState slot = new SlotState(slots.size());
+        slot.slotIndex = slots.size();
+        slot.channel = Math.max(0, activeSceneChannelBank) * MAX_SLOTS + slot.slotIndex;
+        slots.add(slot);
         refreshSlots();
     }
 
-    private void removeSlot(int channel) {
-        if (slots.size() <= 1 || channel < 0 || channel >= slots.size()) return;
-        for (int i = 0; i < MAX_SLOTS; i++) engine.clearChannel(i);
-        slots.remove(channel);
-        for (int i = 0; i < slots.size(); i++) slots.get(i).channel = i;
+    private void removeSlot(int slotIndex) {
+        if (slots.size() <= 1 || slotIndex < 0 || slotIndex >= slots.size()) return;
+        int channelBase = Math.max(0, activeSceneChannelBank) * MAX_SLOTS;
+        for (int i = 0; i < MAX_SLOTS; i++) engine.clearChannel(channelBase + i);
+        slots.remove(slotIndex);
+        for (int i = 0; i < slots.size(); i++) {
+            slots.get(i).slotIndex = i;
+            slots.get(i).channel = channelBase + i;
+        }
         refreshSlots();
         for (SlotState slot : slots) if (!slot.soundFontPath.isEmpty()) loadSoundFont(slot, false);
     }
@@ -1283,8 +1552,179 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, PICK_SOUNDFONT);
     }
 
+    private void chooseMidiFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/midi", "audio/x-midi", "application/x-midi", "application/octet-stream"});
+        startActivityForResult(intent, PICK_MIDI_FILE);
+    }
+
+    private void toggleMidiPlayback() {
+        if (midiLoading) return;
+        if (midiSequence == null) { chooseMidiFile(); return; }
+        if (midiPlaybackActive) {
+            midiPausedPosition = currentMidiPosition();
+            midiPlaybackActive = false;
+            midiPlaybackPaused = true;
+            handler.removeCallbacks(midiPlaybackTask);
+            releaseMidiFileNotes();
+            updateMidiTransport();
+        } else {
+            long position = midiPlaybackPaused ? midiPausedPosition : 0;
+            restartMidiClock(position);
+        }
+    }
+
+    private void seekMidiMeasure(int measures) {
+        if (midiSequence == null) { chooseMidiFile(); return; }
+        long currentTick = 0;
+        for (StandardMidiFile.Event event : midiSequence.events()) {
+            if (event.timeMillis >= currentMidiPosition()) { currentTick = event.tick; break; }
+            currentTick = event.tick;
+        }
+        long targetTick = Math.max(0, currentTick + measures * midiSequence.measureTicks());
+        long targetMillis = 0;
+        for (StandardMidiFile.Event event : midiSequence.events()) {
+            if (event.tick >= targetTick) { targetMillis = event.timeMillis; break; }
+            targetMillis = event.timeMillis;
+        }
+        boolean resume = midiPlaybackActive;
+        handler.removeCallbacks(midiPlaybackTask);
+        midiPlaybackActive = false;
+        releaseMidiFileNotes();
+        midiPausedPosition = targetMillis;
+        midiPlaybackPaused = !resume;
+        if (resume) restartMidiClock(targetMillis);
+        else updateMidiTransport();
+    }
+
+    private void restartMidiClock(long positionMillis) {
+        if (midiSequence == null) return;
+        handler.removeCallbacks(midiPlaybackTask);
+        releaseMidiFileNotes();
+        midiStartPosition = Math.max(0, positionMillis);
+        midiPausedPosition = midiStartPosition;
+        midiPlaybackStart = SystemClock.uptimeMillis();
+        midiEventIndex = 0;
+        List<StandardMidiFile.Event> events = midiSequence.events();
+        while (midiEventIndex < events.size() && events.get(midiEventIndex).timeMillis < midiStartPosition) midiEventIndex++;
+        midiPlaybackActive = true;
+        midiPlaybackPaused = false;
+        handler.post(midiPlaybackTask);
+        updateMidiTransport();
+    }
+
+    private long currentMidiPosition() {
+        if (midiPlaybackActive) return midiStartPosition + (SystemClock.uptimeMillis() - midiPlaybackStart) * midiTempoPercent / 100;
+        return midiPlaybackPaused ? midiPausedPosition : 0;
+    }
+
+    private void updateMidiTransport() {
+        if (midiPlayPauseButton != null) {
+            midiPlayPauseButton.setText(midiPlaybackActive ? "Ⅱ" : "▶");
+            midiPlayPauseButton.setContentDescription(midiPlaybackActive ? "Pausar MIDI" : "Reproduzir MIDI");
+            midiPlayPauseButton.setEnabled(!midiLoading);
+        }
+        if (midiOpenButton != null) midiOpenButton.setEnabled(!midiLoading);
+        if (midiPreviousBarButton != null) midiPreviousBarButton.setEnabled(midiSequence != null && !midiLoading);
+        if (midiNextBarButton != null) midiNextBarButton.setEnabled(midiSequence != null && !midiLoading);
+    }
+
+    private void releaseMidiFileNotes() {
+        for (int channel = 0; channel < MIDI_CHANNEL_COUNT; channel++) engine.allNotesOff(MIDI_CHANNEL_BASE + channel);
+        fileHeldChannels.clear();
+        fileMidiNoteCounts.clear();
+        if (pianoView != null) for (int note = 0; note < 128; note++) pianoView.setNoteActive(note, activeUiNotes.contains(note));
+    }
+
+    private void finishMidiPlayback() {
+        midiPlaybackActive = false;
+        midiPlaybackPaused = false;
+        midiPausedPosition = 0;
+        releaseMidiFileNotes();
+        updateMidiTransport();
+    }
+
+    private void playMidiEvent(StandardMidiFile.Event event) {
+        int command = event.status & 0xf0;
+        int midiChannel = event.status & 0x0f;
+        int channel = MIDI_CHANNEL_BASE + midiChannel;
+        if (command == 0x90 && event.data2 > 0) {
+            engine.noteOn(channel, event.data1, event.data2);
+            fileHeldChannels.computeIfAbsent(event.data1, ignored -> new ArrayDeque<>()).addLast(Collections.singleton(channel));
+            fileMidiNoteCounts.put(event.data1, fileMidiNoteCounts.getOrDefault(event.data1, 0) + 1);
+            if (pianoView != null && virtualKeyboardVisible) pianoView.setNoteActive(event.data1, true);
+        } else if (command == 0x80 || (command == 0x90 && event.data2 == 0)) {
+            Deque<Set<Integer>> held = fileHeldChannels.get(event.data1);
+            Set<Integer> channels = held == null ? null : held.pollFirst();
+            if (channels != null) for (Integer target : channels) engine.noteOff(target, event.data1);
+            int remaining = Math.max(0, fileMidiNoteCounts.getOrDefault(event.data1, 0) - 1);
+            if (remaining == 0) { fileMidiNoteCounts.remove(event.data1); if (held != null) fileHeldChannels.remove(event.data1); }
+            else fileMidiNoteCounts.put(event.data1, remaining);
+            if (pianoView != null && virtualKeyboardVisible && remaining == 0 && !activeUiNotes.contains(event.data1)) pianoView.setNoteActive(event.data1, false);
+        } else if (command == 0xb0) {
+            if (event.data1 == 0) midiBankMsb[midiChannel] = event.data2;
+            else if (event.data1 == 32) midiBankLsb[midiChannel] = event.data2;
+            engine.controlChange(channel, event.data1, event.data2);
+        } else if (command == 0xc0) {
+            int bank = midiBankMsb[midiChannel] * 128 + midiBankLsb[midiChannel];
+            if (midiChannel == 9 && bank == 0) bank = 128;
+            engine.setProgram(channel, bank, event.data1);
+        } else if (command == 0xe0) {
+            engine.pitchBend(channel, event.data1 | (event.data2 << 7));
+        } else if (command == 0xa0) {
+            engine.keyPressure(channel, event.data1, event.data2);
+        } else if (command == 0xd0) {
+            engine.channelPressure(channel, event.data1);
+        }
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PICK_MIDI_FILE) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            Uri midiUri = data.getData();
+            midiLoading = true;
+            updateMidiTransport();
+            setStatus("Lendo arquivo MIDI…");
+            fileQueue.execute(() -> {
+                try {
+                    String name = displayName(midiUri);
+                    StandardMidiFile sequence;
+                    try (InputStream input = getContentResolver().openInputStream(midiUri)) {
+                        if (input == null) throw new IllegalStateException("Não foi possível abrir o arquivo MIDI");
+                        sequence = StandardMidiFile.read(input);
+                    }
+                    if (slots.isEmpty()) throw new IllegalStateException("Carregue um SoundFont antes de abrir o MIDI");
+                    SlotState source = slots.get(0);
+                    File soundFont = new File(source.soundFontPath);
+                    if (!soundFont.isFile()) {
+                        String assetPath = bundledSoundFontAsset(source.soundFontName);
+                        if (assetPath != null) soundFont = ensureBundledSoundFont(assetPath);
+                    }
+                    if (!soundFont.isFile()) throw new IllegalStateException("O SoundFont da primeira parte não está disponível");
+                    File finalSoundFont = soundFont;
+                    audioQueue.execute(() -> {
+                        boolean loaded = engine.loadMidiSoundFont(finalSoundFont.getAbsolutePath(), MIDI_CHANNEL_BASE, MIDI_CHANNEL_COUNT);
+                        runOnUiThread(() -> {
+                            if (!loaded) {
+                                midiLoading = false;
+                                updateMidiTransport();
+                                setStatus("Falha ao preparar o SoundFont para o MIDI.");
+                            } else prepareMidiPlayback(sequence, name);
+                        });
+                    });
+                } catch (Exception error) {
+                    runOnUiThread(() -> {
+                        midiLoading = false;
+                        updateMidiTransport();
+                        setStatus("Falha ao abrir MIDI: " + (error.getMessage() == null ? "arquivo inválido" : error.getMessage()));
+                    });
+                }
+            });
+            return;
+        }
         if (requestCode != PICK_SOUNDFONT || resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
@@ -1321,6 +1761,22 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> setStatus("Falha ao importar SF2: " + error.getMessage()));
             }
         });
+    }
+
+    private void prepareMidiPlayback(StandardMidiFile sequence, String name) {
+        midiLoading = false;
+        handler.removeCallbacks(midiPlaybackTask);
+        releaseMidiFileNotes();
+        midiSequence = sequence;
+        midiFileName = name;
+        midiEventIndex = 0;
+        midiStartPosition = 0;
+        midiPausedPosition = 0;
+        midiPlaybackActive = false;
+        midiPlaybackPaused = false;
+        for (int i = 0; i < MIDI_CHANNEL_COUNT; i++) { midiBankMsb[i] = 0; midiBankLsb[i] = 0; }
+        updateMidiTransport();
+        setStatus("MIDI pronto · " + midiFileName);
     }
 
     private String displayName(Uri uri) {
@@ -1457,13 +1913,43 @@ public final class MainActivity extends Activity {
 
     private void loadSoundFont(SlotState slot, boolean report) {
         if (!engineReady || slot.soundFontPath.isEmpty()) return;
+        File selectedFile = new File(slot.soundFontPath);
+        if (!selectedFile.isFile()) {
+            String assetPath = bundledSoundFontAsset(slot.soundFontName);
+            if (assetPath != null) {
+                final int pendingChannel = slot.slotIndex;
+                final String pendingPath = slot.soundFontPath;
+                slot.loading = true;
+                refreshSlots();
+                fileQueue.execute(() -> {
+                    try {
+                        File bundled = ensureBundledSoundFont(assetPath);
+                        runOnUiThread(() -> {
+                            if (pendingChannel >= slots.size() || slots.get(pendingChannel) != slot || !slot.soundFontPath.equals(pendingPath)) return;
+                            slot.soundFontPath = bundled.getAbsolutePath();
+                            slot.soundFontName = bundled.getName();
+                            loadSoundFont(slot, report);
+                        });
+                    } catch (Exception error) {
+                        runOnUiThread(() -> {
+                            slot.loading = false;
+                            slot.loaded = false;
+                            slot.loadError = error.getMessage() == null ? "Falha ao preparar SoundFont incluído" : error.getMessage();
+                            refreshSlots();
+                            setStatus("Falha ao preparar " + slot.soundFontName + ": " + slot.loadError);
+                        });
+                    }
+                });
+                return;
+            }
+        }
         final int channel = slot.channel;
         final String path = slot.soundFontPath;
         final long initialPss = Debug.getPss() * 1024L;
         slot.loading = true;
         slot.loaded = false;
         refreshSlots();
-        if (report) setStatus("Carregando " + slot.soundFontName + " na parte " + (channel + 1) + "…");
+        if (report) setStatus("Carregando " + slot.soundFontName + " na parte " + (slot.slotIndex + 1) + "…");
         audioQueue.execute(() -> {
             String result = engine.loadSoundFont(path, channel);
             String[] lines = result.split("\n");
@@ -1474,7 +1960,7 @@ public final class MainActivity extends Activity {
                 if (parts.length == 3) presets.add(parts[0] + "-" + parts[1] + " · " + parts[2]);
             }
             runOnUiThread(() -> {
-                if (channel >= slots.size() || slots.get(channel) != slot) return;
+                if (slot.slotIndex >= slots.size() || slots.get(slot.slotIndex) != slot) return;
                 slot.loaded = ok;
                 slot.loading = false;
                 slot.loadError = ok ? "" : result.replace("ERRO: ", "");
@@ -1513,12 +1999,85 @@ public final class MainActivity extends Activity {
         List<SoundFontChoice> result = new ArrayList<>();
         result.add(new SoundFontChoice(null));
         File directory = new File(getFilesDir(), "soundfonts");
-        File[] files = directory.listFiles((parent, name) -> name.toLowerCase(Locale.ROOT).endsWith(".sf2"));
-        if (files != null) {
-            java.util.Arrays.sort(files, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
-            for (File file : files) result.add(new SoundFontChoice(file));
-        }
+        Map<String, SoundFontCatalog.Item> catalog = new HashMap<>();
+        for (SoundFontCatalog.Item item : SoundFontCatalog.read(this)) catalog.put(item.file.toLowerCase(Locale.ROOT), item);
+        collectBundledSoundFontChoices("", directory, catalog, result);
+        Collections.sort(result.subList(1, result.size()), Comparator
+                .comparing((SoundFontChoice choice) -> choice.category, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(choice -> choice.displayName, String.CASE_INSENSITIVE_ORDER));
         return result;
+    }
+
+    private void collectBundledSoundFontChoices(String assetDirectory, File localDirectory,
+                                                 Map<String, SoundFontCatalog.Item> catalog,
+                                                 List<SoundFontChoice> result) {
+        String[] entries;
+        try { entries = getAssets().list(assetDirectory); }
+        catch (Exception ignored) { return; }
+        if (entries == null) return;
+        for (String entry : entries) {
+            String assetPath = assetDirectory.isEmpty() ? entry : assetDirectory + "/" + entry;
+            try {
+                String[] children = getAssets().list(assetPath);
+                if (children != null && children.length > 0) {
+                    collectBundledSoundFontChoices(assetPath, localDirectory, catalog, result);
+                    continue;
+                }
+            } catch (Exception ignored) { }
+            if (!entry.toLowerCase(Locale.ROOT).endsWith(".sf2")) continue;
+            SoundFontCatalog.Item known = catalog.get(assetPath.toLowerCase(Locale.ROOT));
+            String category = assetPath.contains("/") || known == null
+                    ? soundFontCategoryForAsset(assetPath) : known.category;
+            String name = known == null ? entry.replaceFirst("(?i)\\.sf2$", "").replace('_', ' ') : known.name;
+            result.add(new SoundFontChoice(new File(localDirectory, entry), assetPath, category, name));
+        }
+    }
+
+    private String soundFontCategoryForAsset(String assetPath) {
+        String folder = new File(assetPath).getParent();
+        if (folder == null || folder.equals(".")) return "Outros";
+        folder = folder.replaceFirst("(?i)^Banco de\\s+", "").trim();
+        return folder;
+    }
+
+    private String bundledSoundFontAsset(String soundFontName) {
+        if (soundFontName == null) return null;
+        if ("K-88.sf2".equalsIgnoreCase(soundFontName)) soundFontName = "k-pc88.sf2";
+        String[] found = {null};
+        findBundledSoundFontAsset("", soundFontName, found);
+        return found[0];
+    }
+
+    private void findBundledSoundFontAsset(String directory, String expectedName, String[] found) {
+        if (found[0] != null) return;
+        String[] entries;
+        try { entries = getAssets().list(directory); }
+        catch (Exception ignored) { return; }
+        if (entries == null) return;
+        for (String entry : entries) {
+            String path = directory.isEmpty() ? entry : directory + "/" + entry;
+            if (entry.equalsIgnoreCase(expectedName)) { found[0] = path; return; }
+            try {
+                String[] children = getAssets().list(path);
+                if (children != null && children.length > 0) findBundledSoundFontAsset(path, expectedName, found);
+            } catch (Exception ignored) { }
+            if (found[0] != null) return;
+        }
+    }
+
+    private File ensureBundledSoundFont(String assetPath) throws Exception {
+        File directory = new File(getFilesDir(), "soundfonts");
+        if (!directory.exists() && !directory.mkdirs()) throw new IllegalStateException("Não foi possível criar a biblioteca local de SF2");
+        String fileName = assetPath.substring(assetPath.lastIndexOf('/') + 1);
+        File destination = new File(directory, fileName);
+        if (destination.isFile() && destination.length() > 1024 * 1024) return destination;
+        try (InputStream input = getAssets().open(assetPath); FileOutputStream output = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[256 * 1024];
+            int length;
+            while ((length = input.read(buffer)) != -1) output.write(buffer, 0, length);
+        }
+        if (destination.length() < 1024 * 1024) throw new IllegalStateException("O SoundFont incluído está incompleto: " + assetPath);
+        return destination;
     }
 
     private final Map<Integer, List<String>> slotPresets = new HashMap<>();
@@ -1526,6 +2085,8 @@ public final class MainActivity extends Activity {
     private File findLocalSoundFont(String expectedName) {
         if (expectedName == null || expectedName.isEmpty()) return null;
         File dir = new File(getFilesDir(), "soundfonts");
+        String assetPath = bundledSoundFontAsset(expectedName);
+        if (assetPath != null) return new File(dir, assetPath.substring(assetPath.lastIndexOf('/') + 1));
         File exact = new File(dir, expectedName);
         if (exact.isFile()) return exact;
         File[] files = dir.listFiles((parent, name) -> name.equalsIgnoreCase(expectedName));
@@ -1712,11 +2273,21 @@ public final class MainActivity extends Activity {
         for (SlotState slot : slots) if (slot.loaded) engine.noteOn(slot.channel, note, velocity);
     }
 
+    private void refreshPianoNote(int note) {
+        if (pianoView == null || note < 0 || note > 127) return;
+        boolean active = activeUiNotes.contains(note)
+                || externalMidiNoteCounts.getOrDefault(note, 0) > 0
+                || fileMidiNoteCounts.getOrDefault(note, 0) > 0;
+        pianoView.setNoteActive(note, active);
+    }
+
     private void releaseVirtualKeyboardNotes() {
         for (Integer note : new HashSet<>(activeUiNotes)) {
-            for (SlotState slot : slots) if (slot.loaded) engine.noteOff(slot.channel, note);
+            Set<Integer> channels = activeUiNoteChannels.remove(note);
+            if (channels != null) for (Integer channel : channels) engine.noteOff(channel, note);
         }
         activeUiNotes.clear();
+        for (int note = 0; note < 128; note++) refreshPianoNote(note);
     }
 
     private void handleMidi(String deviceId, int status, int data1, int data2) {
@@ -1740,11 +2311,18 @@ public final class MainActivity extends Activity {
             Set<Integer> channels = new HashSet<>();
             for (SlotState slot : targets) if (slot.loaded) { engine.noteOn(slot.channel, data1, data2); channels.add(slot.channel); }
             heldMidiChannels.put(key, channels);
-            if (virtualKeyboardVisible && pianoView != null) runOnUiThread(() -> { if (pianoView != null) pianoView.setNoteActive(data1, true); });
+            runOnUiThread(() -> {
+                externalMidiNoteCounts.put(data1, externalMidiNoteCounts.getOrDefault(data1, 0) + 1);
+                if (virtualKeyboardVisible) refreshPianoNote(data1);
+            });
         } else if (command == 0x80 || command == 0x90) {
             Set<Integer> channels = heldMidiChannels.remove(key);
             if (channels != null) for (Integer channel : channels) engine.noteOff(channel, data1);
-            if (virtualKeyboardVisible && pianoView != null) runOnUiThread(() -> { if (pianoView != null) pianoView.setNoteActive(data1, false); });
+            if (channels != null) runOnUiThread(() -> {
+                int remaining = Math.max(0, externalMidiNoteCounts.getOrDefault(data1, 0) - 1);
+                if (remaining == 0) externalMidiNoteCounts.remove(data1); else externalMidiNoteCounts.put(data1, remaining);
+                if (virtualKeyboardVisible) refreshPianoNote(data1);
+            });
         } else if (command == 0xb0) {
             if (pendingVolumeLearnChannel >= 0 && targetForLearn(deviceId, pendingVolumeLearnChannel)) {
                 SlotState slot = slots.get(pendingVolumeLearnChannel);
@@ -1753,8 +2331,27 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> { refreshSlots(); setStatus("CC " + data1 + " associado ao volume."); });
                 return;
             }
+            if (data1 == 64 || data1 == 66) {
+                // Sustain and sostenuto release also apply to notes still
+                // sounding on the previous scene's isolated channel bank.
+                for (int bank = 0; bank < SCENE_CHANNEL_BANKS; bank++) {
+                    for (int part = 0; part < MAX_SLOTS; part++) {
+                        String selectedDevice = sceneBankMidiDeviceIds[bank][part];
+                        if (bank == activeSceneChannelBank) {
+                            for (SlotState slot : slots) if (slot.slotIndex == part) {
+                                selectedDevice = slot.controllerId.isEmpty() ? defaultMidiId : slot.controllerId;
+                                break;
+                            }
+                        }
+                        if (selectedDevice != null && selectedDevice.equals(deviceId)
+                                && (!midiChannelRouting || midiChannel == part)) {
+                            engine.controlChange(bank * MAX_SLOTS + part, data1, data2);
+                        }
+                    }
+                }
+            }
             for (SlotState slot : targets) {
-                if (data1 == 64 || (data1 == 1 && slot.modulationEnabled)) engine.controlChange(slot.channel, data1, data2);
+                if (data1 == 1 && slot.modulationEnabled) engine.controlChange(slot.channel, data1, data2);
                 if (slot.volumeCc != null && slot.volumeCc == data1) {
                     slot.volume = Math.round(data2 * 100f / 127f);
                     engine.setVolume(slot.channel, slot.volume);
@@ -1785,7 +2382,7 @@ public final class MainActivity extends Activity {
         for (SlotState slot : slots) {
             String selected = slot.controllerId.isEmpty() ? defaultMidiId : slot.controllerId;
             if (!selected.equals(deviceId)) continue;
-            if (midiChannelRouting && midiChannel != slot.channel) continue;
+        if (midiChannelRouting && midiChannel != slot.slotIndex) continue;
             result.add(slot);
         }
         return result;
@@ -1944,6 +2541,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(monitorTask);
+        handler.removeCallbacks(midiPlaybackTask);
+        releaseMidiFileNotes();
         try { unregisterReceiver(batteryReceiver); } catch (Exception ignored) { }
         if (midiRouter != null) midiRouter.stop();
         if (audioManager != null && audioFocusRequest != null) audioManager.abandonAudioFocusRequest(audioFocusRequest);
@@ -2034,7 +2633,18 @@ public final class MainActivity extends Activity {
 
     private static final class SoundFontChoice {
         final File file;
-        SoundFontChoice(File file) { this.file = file; }
-        @Override public String toString() { return file == null ? "Biblioteca · selecione um timbre" : file.getName(); }
+        final String assetPath;
+        final String category;
+        final String displayName;
+        SoundFontChoice(File file) { this(file, "", "", ""); }
+        SoundFontChoice(File file, String assetPath, String category, String displayName) {
+            this.file = file;
+            this.assetPath = assetPath;
+            this.category = category;
+            this.displayName = displayName;
+        }
+        @Override public String toString() {
+            return file == null ? "Biblioteca · selecione um timbre" : category + " · " + displayName;
+        }
     }
 }

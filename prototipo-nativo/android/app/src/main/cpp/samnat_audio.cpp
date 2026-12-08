@@ -16,7 +16,10 @@
 
 namespace {
 constexpr int kSampleRate = 48000;
-constexpr int kChannels = 8;
+// Six app slots plus sixteen isolated channels for full Standard MIDI files.
+// Four scene banks (six slots each) keep prior-scene voices isolated while
+// their release envelopes finish, plus sixteen channels for MIDI file playback.
+constexpr int kChannels = 40;
 constexpr size_t kSoundFontCacheLimit = 12;
 constexpr size_t kAudioCommandQueueCapacity = 4096;
 constexpr size_t kAudioCommandQueueMask = kAudioCommandQueueCapacity - 1;
@@ -57,6 +60,9 @@ enum class AudioCommandType : uint8_t {
     ControlChange,
     PitchBend,
     ProgramSelect,
+    GeneratorOffset,
+    KeyPressure,
+    ChannelPressure,
 };
 
 struct AudioCommand {
@@ -156,6 +162,12 @@ void applyAudioCommand(const AudioCommand& command) {
         case AudioCommandType::PitchBend:
             fluid_synth_pitch_bend(gSynth, command.channel, command.data1);
             break;
+        case AudioCommandType::KeyPressure:
+            fluid_synth_key_pressure(gSynth, command.channel, command.data1, command.data2);
+            break;
+        case AudioCommandType::ChannelPressure:
+            fluid_synth_channel_pressure(gSynth, command.channel, command.data1);
+            break;
         case AudioCommandType::ProgramSelect: {
             const int soundFontId = gSoundFonts[static_cast<size_t>(command.channel)];
             if (soundFontId >= 0) {
@@ -164,6 +176,9 @@ void applyAudioCommand(const AudioCommand& command) {
             }
             break;
         }
+        case AudioCommandType::GeneratorOffset:
+            fluid_synth_set_gen(gSynth, command.channel, command.data1, command.data2 / 100.0f);
+            break;
     }
 }
 
@@ -371,7 +386,10 @@ void evictUnusedSoundFontLocked() {
         if (active) continue;
         const int id = it->second;
         gLoadedSoundFonts.erase(it);
-        fluid_synth_sfunload(gSynth, id, 1);
+        // This font is no longer selected by any channel. Do not reset every
+        // channel's program: other scene slots may still have sounding voices.
+        // Active voices keep their sample references until their release ends.
+        fluid_synth_sfunload(gSynth, id, 0);
         return;
     }
 }
@@ -385,10 +403,19 @@ Java_com_samnat_synth_NativeAudioEngine_nativeStart(JNIEnv*, jobject) {
     gSettings = new_fluid_settings();
     if (!gSettings) return JNI_FALSE;
     fluid_settings_setnum(gSettings, "synth.sample-rate", kSampleRate);
+    fluid_settings_setint(gSettings, "synth.midi-channels", kChannels);
     // Match RasPiCore headroom for layered MIDI parts and keep tails from
     // reverb/chorus from accumulating around FluidSynth's shared voice limit.
     fluid_settings_setnum(gSettings, "synth.gain", 0.2);
-    fluid_settings_setint(gSettings, "synth.polyphony", 160);
+    // FluidSynth can briefly keep stolen voices alive while their release is
+    // accelerated. Leave eight internal slots for that transition so the
+    // audible voice count stays at the 160-voice target under dense sustain.
+    fluid_settings_setint(gSettings, "synth.polyphony", 152);
+    // Lower scores are stolen first: released notes are already decaying,
+    // pedal-sustained notes come next, and physically held notes keep the
+    // unpenalized score so they remain protected while the key is down.
+    fluid_settings_setnum(gSettings, "synth.overflow.sustained", -5000.0);
+    fluid_settings_setnum(gSettings, "synth.overflow.released", -10000.0);
     fluid_settings_setint(gSettings, "synth.reverb.active", 0);
     fluid_settings_setint(gSettings, "synth.chorus.active", 0);
     gSynth = new_fluid_synth(gSettings);
@@ -494,10 +521,46 @@ Java_com_samnat_synth_NativeAudioEngine_nativeLoadSoundFont(JNIEnv* env, jobject
     return env->NewStringUTF(result.c_str());
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_samnat_synth_NativeAudioEngine_nativeLoadMidiSoundFont(JNIEnv* env, jobject, jstring path,
+                                                                 jint firstChannel, jint channelCount) {
+    if (firstChannel < 0 || channelCount < 1 || firstChannel + channelCount > kChannels) return JNI_FALSE;
+    const std::string filename = jniString(env, path);
+    std::lock_guard<std::mutex> lock(gSynthMutex);
+    if (!gSynth) return JNI_FALSE;
+    int soundFontId = -1;
+    auto existing = gLoadedSoundFonts.find(filename);
+    if (existing != gLoadedSoundFonts.end()) soundFontId = existing->second;
+    else {
+        evictUnusedSoundFontLocked();
+        soundFontId = fluid_synth_sfload(gSynth, filename.c_str(), 0);
+        if (soundFontId >= 0) gLoadedSoundFonts[filename] = soundFontId;
+    }
+    if (soundFontId < 0) return JNI_FALSE;
+    for (int channel = firstChannel; channel < firstChannel + channelCount; ++channel) {
+        const int midiChannel = channel - firstChannel;
+        const int bank = midiChannel == 9 ? 128 : 0;
+        if (fluid_synth_program_select(gSynth, channel, soundFontId, bank, 0) != FLUID_OK) {
+            if (midiChannel != 9 || fluid_synth_program_select(gSynth, channel, soundFontId, 0, 0) != FLUID_OK) return JNI_FALSE;
+        }
+        const size_t index = static_cast<size_t>(channel);
+        gSoundFonts[index] = soundFontId;
+        gSoundFontPaths[index] = filename;
+    }
+    return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_samnat_synth_NativeAudioEngine_nativeSetProgram(JNIEnv*, jobject, jint channel, jint bank, jint program) {
     if (channel < 0 || channel >= kChannels) return;
     queueAudioCommand(AudioCommandType::ProgramSelect, channel, std::max(0, bank), std::clamp(program, 0, 127));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_samnat_synth_NativeAudioEngine_nativeSetGeneratorOffset(JNIEnv*, jobject, jint channel, jint generator, jint hundredths) {
+    if (channel < 0 || channel >= kChannels) return;
+    queueAudioCommand(AudioCommandType::GeneratorOffset, channel, generator,
+                      std::clamp(static_cast<int>(hundredths), -1000000, 1000000));
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -545,6 +608,19 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_samnat_synth_NativeAudioEngine_nativePitchBend(JNIEnv*, jobject, jint channel, jint value) {
     if (channel < 0 || channel >= kChannels) return;
     queueAudioCommand(AudioCommandType::PitchBend, channel, std::clamp(value, 0, 16383));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_samnat_synth_NativeAudioEngine_nativeKeyPressure(JNIEnv*, jobject, jint channel, jint note, jint value) {
+    if (channel < 0 || channel >= kChannels) return;
+    queueAudioCommand(AudioCommandType::KeyPressure, channel,
+                      std::clamp(note, 0, 127), std::clamp(value, 0, 127));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_samnat_synth_NativeAudioEngine_nativeChannelPressure(JNIEnv*, jobject, jint channel, jint value) {
+    if (channel < 0 || channel >= kChannels) return;
+    queueAudioCommand(AudioCommandType::ChannelPressure, channel, std::clamp(value, 0, 127));
 }
 
 extern "C" JNIEXPORT void JNICALL

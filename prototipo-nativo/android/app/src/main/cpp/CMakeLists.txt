@@ -30,6 +30,46 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(fluidsynth)
 
+# FluidSynth's normal polyphony overflow stops the selected voice immediately.
+# Preserve its old render voice in the existing overflow-rvoice buffer, release
+# it through its SF2 envelope, and reuse the main voice for the incoming note.
+# Limit these overlapping release tails to eight voices, matching the app's
+# 152 + 8 voice budget; above that point keep the new note and use FluidSynth's
+# normal steal path to enforce the ceiling.
+set(FLUID_VOICE_SOURCE "${fluidsynth_SOURCE_DIR}/src/synth/fluid_voice.c")
+set(FLUID_VOICE_HEADER "${fluidsynth_SOURCE_DIR}/src/synth/fluid_voice.h")
+set(FLUID_SYNTH_SOURCE "${fluidsynth_SOURCE_DIR}/src/synth/fluid_synth.c")
+file(READ "${FLUID_VOICE_SOURCE}" FLUID_VOICE_CONTENT)
+file(READ "${FLUID_VOICE_HEADER}" FLUID_VOICE_HEADER_CONTENT)
+file(READ "${FLUID_SYNTH_SOURCE}" FLUID_SYNTH_CONTENT)
+
+string(REPLACE
+    "void fluid_voice_release(fluid_voice_t *voice);"
+    "void fluid_voice_release(fluid_voice_t *voice);\nint fluid_voice_release_to_overflow(fluid_voice_t *voice);"
+    FLUID_VOICE_HEADER_PATCHED "${FLUID_VOICE_HEADER_CONTENT}")
+string(REPLACE
+    "/*\n * fluid_voice_noteoff\n"
+    "int fluid_voice_release_to_overflow(fluid_voice_t *voice)\n{\n    if(!voice->can_access_overflow_rvoice) return FLUID_FAILED;\n    fluid_voice_release(voice);\n    fluid_voice_swap_rvoice(voice);\n    voice->sample = NULL;\n    return FLUID_OK;\n}\n\n/*\n * fluid_voice_noteoff\n"
+    FLUID_VOICE_PATCHED "${FLUID_VOICE_CONTENT}")
+string(REPLACE
+    "    fluid_voice_release(voice);\n\n    return NULL;"
+    "    if(synth->active_voice_count < synth->polyphony + 8 &&\n       fluid_voice_release_to_overflow(voice) == FLUID_OK)\n    {\n        return voice;\n    }\n\n    fluid_voice_off(voice);\n    return voice;"
+    FLUID_SYNTH_REPATCHED "${FLUID_SYNTH_CONTENT}")
+string(REPLACE
+    "    fluid_voice_off(voice);\n\n    return voice;"
+    "    if(synth->active_voice_count < synth->polyphony + 8 &&\n       fluid_voice_release_to_overflow(voice) == FLUID_OK)\n    {\n        return voice;\n    }\n\n    fluid_voice_off(voice);\n    return voice;"
+    FLUID_SYNTH_PATCHED "${FLUID_SYNTH_REPATCHED}")
+
+if(NOT FLUID_VOICE_HEADER_CONTENT STREQUAL FLUID_VOICE_HEADER_PATCHED)
+    file(WRITE "${FLUID_VOICE_HEADER}" "${FLUID_VOICE_HEADER_PATCHED}")
+endif()
+if(NOT FLUID_VOICE_CONTENT STREQUAL FLUID_VOICE_PATCHED)
+    file(WRITE "${FLUID_VOICE_SOURCE}" "${FLUID_VOICE_PATCHED}")
+endif()
+if(NOT FLUID_SYNTH_CONTENT STREQUAL FLUID_SYNTH_PATCHED)
+    file(WRITE "${FLUID_SYNTH_SOURCE}" "${FLUID_SYNTH_PATCHED}")
+endif()
+
 add_library(samnat_audio SHARED samnat_audio.cpp)
 target_compile_features(samnat_audio PRIVATE cxx_std_17)
 target_compile_options(samnat_audio PRIVATE -Wall -Wextra -Wno-unused-parameter -O3)

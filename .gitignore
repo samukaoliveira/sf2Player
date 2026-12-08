@@ -121,6 +121,10 @@ Arquivos de ambiente e segredos
 electron-builder-cache/
 prototipo-nativo/soundfonts/
 
+# SoundFonts locais do app Android (mantém o catálogo e o código versionados)
+/prototipo-nativo/android/app/src/main/assets/**/*.sf2
+/prototipo-nativo/android/app/src/main/assets/**/*.SF2
+
 # Artefatos grandes e regeneráveis do protótipo nativo
 /prototipo-nativo/build-linux/
 /prototipo-nativo/build-linuxdeployqt/

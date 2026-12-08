@@ -1,232 +1,172 @@
 [
   {
-    "name": "Yamaha Montage - Pianos",
-    "file": "General_Montage_Pianos.sf2",
-    "category": "Pianos"
+    "name": "Dope Bass 1",
+    "file": "Banco de Bass/Dope Bass 1.sf2",
+    "category": "Bass"
   },
   {
-    "name": "Yamaha Concert Grand",
-    "file": "ConcertGrand.sf2",
-    "category": "Pianos"
+    "name": "Dope Bass 2",
+    "file": "Banco de Bass/Dope Bass 2.sf2",
+    "category": "Bass"
   },
   {
-    "name": "Grand Upright N",
-    "file": "Grand_Upright__N.sf2",
-    "category": "Pianos"
+    "name": "Dope Bass Hit",
+    "file": "Banco de Bass/Dope Bass Hit.sf2",
+    "category": "Bass"
   },
   {
-    "name": "Kurzweil K2500",
-    "file": "Kurzweil_K2500.sf2",
-    "category": "Pianos"
+    "name": "Fletless 4",
+    "file": "Banco de Bass/Fletless 4.sf2",
+    "category": "Bass"
   },
   {
-    "name": "Kurzweil PC88",
-    "file": "k-pc88.sf2",
-    "category": "Pianos"
+    "name": "Low Dance",
+    "file": "Banco de Bass/Low Dance.sf2",
+    "category": "Bass"
   },
   {
-    "name": "Libre Digital Grand",
-    "file": "LibreDigitalGrand.sf2",
-    "category": "Pianos"
+    "name": "Street Bass",
+    "file": "Banco de Bass/Street Bass.sf2",
+    "category": "Bass"
   },
   {
-    "name": "LSPModel Bosendorfer Imperial [Yamaha CP88]",
-    "file": "LSPModel_Bosendorfer_Imperial_[Yamaha_CP88].sf2",
-    "category": "Pianos"
+    "name": "Upright Bass",
+    "file": "Banco de Bass/Upright Bass.sf2",
+    "category": "Bass"
   },
   {
-    "name": "MIDI Grand 2",
-    "file": "MIDIGrand_2.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Nord Imperial Grand",
-    "file": "Nord_Imperial_Grand.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Nord Romantic Grand",
-    "file": "Nord_Romantic_Grand.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Nord Royal Grand 3D",
-    "file": "RoyalGrand3D.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "FatBoy - Pianos",
-    "file": "FatBoy-v0_-_EPs.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Big M1 Piano 16",
-    "file": "Big_M1_piano_16.sf2",
-    "category": "Electric Pianos"
-  },
-  {
-    "name": "Custom DX EP",
-    "file": "CustomDXEP.sf2",
+    "name": "CPL910",
+    "file": "Banco de EP's/CPL910.sf2",
     "category": "Electric Pianos"
   },
   {
     "name": "Custom Libre FM EP",
-    "file": "Custom_Libre_FM_EP.sf2",
+    "file": "Banco de EP's/Custom_Libre_FM_EP.sf2",
     "category": "Electric Pianos"
   },
   {
-    "name": "DX7 E-Piano 1",
-    "file": "DX7_E_Piano_1.sf2",
+    "name": "CustomDXEP",
+    "file": "Banco de EP's/CustomDXEP.sf2",
     "category": "Electric Pianos"
   },
   {
-    "name": "FM EP Layers 2x",
-    "file": "FMEP_Layers_2x.sf2",
+    "name": "DX7 E Piano 1",
+    "file": "Banco de EP's/DX7_E_Piano_1.sf2",
     "category": "Electric Pianos"
   },
   {
-    "name": "KORG D1 Digital Piano EPiano2 (Retro)",
-    "file": "KORG_D1_Digital_Piano_EPiano2（Retro）.sf2",
+    "name": "DX7 Wurly",
+    "file": "Banco de EP's/DX7_Wurly.sf2",
     "category": "Electric Pianos"
-  },
-  {
-    "name": "KORG D1 Digital Piano EPiano (Solid)",
-    "file": "KORG_D1_Digital_Piano_EPiano（Solid）.sf2",
-    "category": "Electric Pianos"
-  },
-  {
-    "name": "Nord EP",
-    "file": "nord_EP.sf2",
-    "category": "Electric Pianos"
-  },
-  {
-    "name": "FatBoy - EPs",
-    "file": "FatBoy-v0_-_EPs.sf2",
-    "category": "Electric Pianos"
-  },
-  {
-    "name": "Organ ESQ-1",
-    "file": "ORGAN1__ESQ-1_.sf2",
-    "category": "Organs"
-  },
-  {
-    "name": "Organ",
-    "file": "organ.sf2",
-    "category": "Organs"
-  },
-  {
-    "name": "Percussion Organ",
-    "file": "Perc_Organ.sf2",
-    "category": "Organs"
-  },
-  {
-    "name": "Yamaha Montage - Organs",
-    "file": "General_Montage_Organs.sf2",
-    "category": "Organs"
   },
   {
     "name": "Fantasia 2",
-    "file": "Fantasia_2.sf2",
-    "category": "Leads"
+    "file": "Banco de EP's/Fantasia_2.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Leads",
-    "file": "leads.sf2",
-    "category": "Leads"
+    "name": "Fantasy Piano",
+    "file": "Banco de EP's/Fantasy_Piano.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Sin Pad ESQ-1",
-    "file": "SINPAD__ESQ-1_.sf2",
-    "category": "Leads"
+    "name": "FMEP Layers 2x",
+    "file": "Banco de EP's/FMEP_Layers_2x.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "TBOSf",
-    "file": "TBOSf.sf2",
-    "category": "Leads"
+    "name": "MIDIGrand 2",
+    "file": "Banco de EP's/MIDIGrand_2.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Yamaha Montage - Leads/Synths",
-    "file": "General_Montage_Leads.sf2",
-    "category": "Leads"
+    "name": "Montage DX7",
+    "file": "Banco de EP's/Montage_DX7.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Concert Pad Production",
-    "file": "Concert_Pad_Production.sf2",
-    "category": "Pads"
+    "name": "Montage EP",
+    "file": "Banco de EP's/Montage_EP.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Yamaha Montage - Pads",
-    "file": "General_Montage_Pads.sf2",
-    "category": "Pads"
+    "name": "Montage Rhodes",
+    "file": "Banco de EP's/Montage_Rhodes.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Strings",
-    "file": "strings.sf2",
-    "category": "Strings"
+    "name": "Rhodes VS Extreme",
+    "file": "Banco de EP's/Rhodes_VS_Extreme.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Strings 2",
-    "file": "strings2.sf2",
-    "category": "Strings"
+    "name": "Tyros EP1",
+    "file": "Banco de EP's/Tyros_EP1.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Yamaha Montage - Strings",
-    "file": "General_Montage_Strings.sf2",
-    "category": "Strings"
+    "name": "Tyros EP2",
+    "file": "Banco de EP's/Tyros_EP2.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "SRX Bass",
-    "file": "srx_bass.sf2",
-    "category": "Bass"
+    "name": "VL1 Wurli",
+    "file": "Banco de EP's/VL1_Wurli.sf2",
+    "category": "Electric Pianos"
   },
   {
-    "name": "Yamaha Montage - Bass",
-    "file": "General_Montage_Bass.sf2",
-    "category": "Bass"
+    "name": "Dance Hits",
+    "file": "Banco de FX/Dance Hits.sf2",
+    "category": "FX"
   },
   {
-    "name": "91 Slow Chorus Guitar",
-    "file": "91SlowChorusGuitar.sf2",
-    "category": "Guitars"
+    "name": "FX Hits",
+    "file": "Banco de FX/FX Hits.sf2",
+    "category": "FX"
   },
   {
-    "name": "Yamaha Montage - Guitars",
-    "file": "General_Montage_Guitars.sf2",
-    "category": "Guitars"
+    "name": "GTR Riffs",
+    "file": "Banco de FX/GTR Riffs.sf2",
+    "category": "FX"
   },
   {
-    "name": "FatBoy - Guitars",
-    "file": "FatBoy-v0_-_Guitars.sf2",
-    "category": "Guitars"
+    "name": "Montage Atmosphere",
+    "file": "Banco de FX/Montage_Atmosphere.sf2",
+    "category": "FX"
   },
   {
-    "name": "Bells",
-    "file": "bells.sf2",
-    "category": "Keys & Bells"
+    "name": "Montage Brightness",
+    "file": "Banco de FX/Montage_Brightness.sf2",
+    "category": "FX"
   },
   {
-    "name": "Yamaha Montage - Bells",
-    "file": "General_Montage_Bells.sf2",
-    "category": "Keys & Bells"
+    "name": "Montage Cristal",
+    "file": "Banco de FX/Montage_Cristal.sf2",
+    "category": "FX"
   },
   {
-    "name": "FatBoy - Clavis e Bells",
-    "file": "FatBoy-v0_-_Clavis_e_Bells.sf2",
-    "category": "Keys & Bells"
+    "name": "Montage Echo Drops",
+    "file": "Banco de FX/Montage_Echo_Drops.sf2",
+    "category": "FX"
   },
   {
-    "name": "Yamaha Montage - Flutes",
-    "file": "General_Montage_Flutes.sf2",
-    "category": "Winds"
+    "name": "Montage Goblin",
+    "file": "Banco de FX/Montage_Goblin.sf2",
+    "category": "FX"
   },
   {
-    "name": "Yamaha Montage - Drums",
-    "file": "General_Montage_Drums.sf2",
-    "category": "Drums"
+    "name": "Montage Ice Rain",
+    "file": "Banco de FX/Montage_Ice_Rain.sf2",
+    "category": "FX"
   },
   {
-    "name": "Korg AG-10",
-    "file": "Korg_AG-10.sf2",
+    "name": "Montage Soundtrack",
+    "file": "Banco de FX/Montage_Soundtrack.sf2",
+    "category": "FX"
+  },
+  {
+    "name": "Montage Star Theme",
+    "file": "Banco de FX/Montage_Star_Theme.sf2",
     "category": "FX"
   },
   {
@@ -235,613 +175,478 @@
     "category": "FX"
   },
   {
-    "name": "Yamaha Montage - FX",
-    "file": "General_Montage_FX.sf2",
+    "name": "VPI Soundtrack",
+    "file": "Banco de FX/VPI Soundtrack.sf2",
     "category": "FX"
   },
   {
-    "name": "Yamaha Montage - World",
-    "file": "General_Montage_World.sf2",
-    "category": "World"
-  },
-  {
-    "name": "FatBoy - Leads",
-    "file": "FatBoy-v0_-_Leads.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "FatBoy - Organs",
-    "file": "FatBoy-v0_-_Organs.sf2",
-    "category": "Organs"
-  },
-  {
-    "name": "FatBoy - Strings",
-    "file": "FatBoy-v0_-_Strings.sf2",
-    "category": "Strings"
-  },
-  {
-    "name": "FatBoy - Violin",
-    "file": "FatBoy-v0-3_-_Violin.sf2",
-    "category": "Strings"
-  },
-  {
-    "name": "FatBoy - Cello",
-    "file": "FatBoy-v0-3_-_Cello.sf2",
-    "category": "Strings"
-  },
-  {
-    "name": "Roland Fantom X - So True",
-    "file": "A001_So_True....sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Concert Piano",
-    "file": "A002_ConcertPiano.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Warm Piano",
-    "file": "A003_Warm_Piano.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Warm Pad Piano",
-    "file": "A004_Warm_Pad_Pno.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Warm Strings Piano",
-    "file": "A005_Warm_Str_Pno.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Beale Street Walk",
-    "file": "A006_BealeSt_Walk.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Rapsody",
-    "file": "A007_Rapsody.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - JD-800 Piano",
-    "file": "A008_JD-800_Piano.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - SA Dance Piano",
-    "file": "A009_SA_Dance_Pno.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - FS E-Grand",
-    "file": "A010_FS_E-Grand.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - FS Blend Piano",
-    "file": "A011_FS_Blend_Pno.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - LA Piano",
-    "file": "A012_LA_Piano.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Concert Grand",
-    "file": "F001_ConcertGrand.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Hall Concert",
-    "file": "F002_Hall_Concert.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Bright Tune",
-    "file": "F003_Bright_Tune.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Mellow Tune",
-    "file": "F004_Mellow_Tune.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Ultimate Grand",
-    "file": "F009_UltimatGrand.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - X Pure Grand",
-    "file": "F010_X_Pure_Grand.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Studio Grand",
-    "file": "F011_Studio_Grand.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - 88 Concert Piano",
-    "file": "F012_88ConcertPno.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Dry Studio 88",
-    "file": "F013_DryStudio88.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - First Choice",
-    "file": "F014_First_Choice.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Rokkin' Piano",
-    "file": "F015_Rokkin'_pF.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Dark Grand",
-    "file": "F016_Dark_Grand.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Piano Oz",
-    "file": "F017_Piano_Oz.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Piano",
-    "file": "F017.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Grand Hall",
-    "file": "F018_Grand_Hall.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - X Piano + Strings",
-    "file": "F019_X_Piano_+Str.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Arie Piano",
-    "file": "F020_Arie_Piano.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Cicada Piano",
-    "file": "F021_Cicada_Piano.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Clare Voyent",
-    "file": "F022_Clare_Voyent.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - X Piano + Pad",
-    "file": "F023_X_Piano_+Pad.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - X Piano + Vox",
-    "file": "F024_X_Piano_+Vox.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - FX Piano",
-    "file": "F025_FX_Piano.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - Ambient Piano",
-    "file": "F026_AmbientPiano.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Roland Fantom X - R&B TriLead",
-    "file": "C053_R&B_TriLead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - PeakArpSine",
-    "file": "C054_PeakArpSine.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Theramax",
-    "file": "C055_Theramax.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - FS Square Lead",
-    "file": "C056_FS_Sqr_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Dawn Of Pan",
-    "file": "C057_Dawn_Of_Pan.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Square Diamond",
-    "file": "C058_Sqr_Diamond.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - FS SoftLead",
-    "file": "C059_FS_SoftLead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Mid Saw Lead",
-    "file": "C060_Mid_Saw_Ld.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - FS ResoLead",
-    "file": "C061_FS_ResoLead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Dig-n-Duke",
-    "file": "C062_Dig-n-Duke.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Modulated Lead",
-    "file": "C063_Modulated_Ld.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Waspy Lead",
-    "file": "C064_Waspy_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Mew Lead",
-    "file": "C065_Mew_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Violin Lead",
-    "file": "C066_Violin_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Oscillo Lead",
-    "file": "C067_Oscillo_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - JP Saw Lead",
-    "file": "C068_JP_Saw_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - MG Square Lead",
-    "file": "C069_MG_Sqr_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Tristar",
-    "file": "C070_Tristar.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Mod Lead",
-    "file": "C071_Mod_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Digital Lead 1",
-    "file": "C072_Digital_Ld_1.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Chubby Lead",
-    "file": "C073_Chubby_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Sneaky Leady",
-    "file": "C074_Sneaky_Leady.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - SoloNzPeaker",
-    "file": "C075_SoloNzPeaker.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Clone Zone",
-    "file": "C076_Clone_Zone.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Legato Tkno",
-    "file": "C077_Legato_Tkno.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - SliCed Lead",
-    "file": "G089_SliCed_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Synthi Fizz",
-    "file": "G090_Synthi_Fizz.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Mini Growl",
-    "file": "G091_Mini_Growl.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Jupiter Lead",
-    "file": "G092_Jupiter_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - X-Pulse Lead",
-    "file": "G093_X-Pulse_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Jupi Square",
-    "file": "G094_Jupi_Square.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - TriStac Lead",
-    "file": "G095_TriStac_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Modular Lead",
-    "file": "G096_Modular_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Sinetific",
-    "file": "G097_Sinetific.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Dirty D_A",
-    "file": "G098_Dirty_D_A.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - EuronalSynth",
-    "file": "G099_EuronalSynth.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Xtrem Sine",
-    "file": "G100_Xtrem_Sine.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Kurzweil K2500 - Bass",
-    "file": "Kurzweil_K2500_-_Bass.sf2",
-    "category": "Bass"
-  },
-  {
-    "name": "Kurzweil K2500 - Bells",
-    "file": "Kurzweil_K2500_-_Bells.sf2",
+    "name": "bells",
+    "file": "Banco de Bells/bells.sf2",
     "category": "Keys & Bells"
   },
   {
-    "name": "Kurzweil K2500 - Brass",
-    "file": "Kurzweil_K2500_-_Brass.sf2",
-    "category": "Brass"
+    "name": "Montage Celesta",
+    "file": "Banco de Bells/Montage_Celesta.sf2",
+    "category": "Keys & Bells"
   },
   {
-    "name": "Kurzweil K2500 - Choir",
-    "file": "Kurzweil_K2500_-_Choir.sf2",
-    "category": "Choir"
+    "name": "Montage Clavinet",
+    "file": "Banco de Bells/Montage_Clavinet.sf2",
+    "category": "Keys & Bells"
   },
   {
-    "name": "Kurzweil K2500 - Drums",
-    "file": "Kurzweil_K2500_-_Drums.sf2",
-    "category": "Drums"
+    "name": "Montage Dulcimer",
+    "file": "Banco de Bells/Montage_Dulcimer.sf2",
+    "category": "Keys & Bells"
   },
   {
-    "name": "Kurzweil K2500 - EPianos",
-    "file": "Kurzweil_K2500_-_EPianos.sf2",
-    "category": "Electric Pianos"
+    "name": "Montage Glockenspiel",
+    "file": "Banco de Bells/Montage_Glockenspiel.sf2",
+    "category": "Keys & Bells"
   },
   {
-    "name": "Kurzweil K2500 - Flutes",
-    "file": "Kurzweil_K2500_-_Flutes.sf2",
-    "category": "Flutes"
+    "name": "Montage Haspichord",
+    "file": "Banco de Bells/Montage_Haspichord.sf2",
+    "category": "Keys & Bells"
   },
   {
-    "name": "Kurzweil K2500 - Guitars",
-    "file": "Kurzweil_K2500_-_Guitars.sf2",
-    "category": "Guitars"
+    "name": "Montage Marimba",
+    "file": "Banco de Bells/Montage_Marimba.sf2",
+    "category": "Keys & Bells"
   },
   {
-    "name": "Kurzweil K2500 - Leads",
-    "file": "Kurzweil_K2500_-_Leads.sf2",
+    "name": "Montage Music Box",
+    "file": "Banco de Bells/Montage_Music_Box.sf2",
+    "category": "Keys & Bells"
+  },
+  {
+    "name": "Montage Tubular Bells",
+    "file": "Banco de Bells/Montage_Tubular_Bells.sf2",
+    "category": "Keys & Bells"
+  },
+  {
+    "name": "Montage Xilophone",
+    "file": "Banco de Bells/Montage_Xilophone.sf2",
+    "category": "Keys & Bells"
+  },
+  {
+    "name": "Buzzy Synth 2",
+    "file": "Banco de Leads/Buzzy Synth 2.sf2",
     "category": "Leads"
   },
   {
-    "name": "Kurzweil K2500 - Organs",
-    "file": "Kurzweil_K2500_-_Organs.sf2",
+    "name": "Dance Synth 11",
+    "file": "Banco de Leads/Dance Synth 11.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Dance Synth 15",
+    "file": "Banco de Leads/Dance Synth 15.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Dance Synth 17",
+    "file": "Banco de Leads/Dance Synth 17.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Dance Synth 3",
+    "file": "Banco de Leads/Dance Synth 3.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Dance Synth 5",
+    "file": "Banco de Leads/Dance Synth 5.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Dance Synth 6",
+    "file": "Banco de Leads/Dance Synth 6.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Electrom",
+    "file": "Banco de Leads/Electrom.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "General Leads",
+    "file": "Banco de Leads/General_Leads.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "JP8 Pulse Tremolo",
+    "file": "Banco de Leads/JP8 Pulse Tremolo.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Monster Hit",
+    "file": "Banco de Leads/Monster Hit.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "P5 Brass",
+    "file": "Banco de Leads/P5 Brass.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Saw Wave",
+    "file": "Banco de Leads/Saw Wave.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Sine Wave",
+    "file": "Banco de Leads/Sine Wave.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Worm Lead 2",
+    "file": "Banco de Leads/Worm Lead 2.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Worm Lead 4",
+    "file": "Banco de Leads/Worm Lead 4.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "Zippy Lead",
+    "file": "Banco de Leads/Zippy Lead.sf2",
+    "category": "Leads"
+  },
+  {
+    "name": "B3 Slow Leslie",
+    "file": "Banco de Orgaos/B3_Slow_Leslie.sf2",
     "category": "Organs"
   },
   {
-    "name": "Kurzweil K2500 - Pads",
-    "file": "Kurzweil_K2500_-_Pads.sf2",
-    "category": "Pads"
-  },
-  {
-    "name": "Kurzweil K2500 - Pianos",
-    "file": "Kurzweil_K2500_-_Pianos.sf2",
-    "category": "Pianos"
-  },
-  {
-    "name": "Kurzweil K2500 - Strings",
-    "file": "Kurzweil_K2500_-_Strings.sf2",
-    "category": "Strings"
-  },
-  {
-    "name": "Kurzweil K2500 - World",
-    "file": "Kurzweil_K2500_-_World.sf2",
-    "category": "World"
-  },
-  {
-    "name": "Roland Fantom X - R&B TriLead",
-    "file": "C053_R&B_TriLead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - PeakArpSine",
-    "file": "C054_PeakArpSine.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Theramax",
-    "file": "C055_Theramax.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - FS Square Lead",
-    "file": "C056_FS_Sqr_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Dawn Of Pan",
-    "file": "C057_Dawn_Of_Pan.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Square Diamond",
-    "file": "C058_Sqr_Diamond.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - FS SoftLead",
-    "file": "C059_FS_SoftLead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Mid Saw Lead",
-    "file": "C060_Mid_Saw_Ld.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - FS ResoLead",
-    "file": "C061_FS_ResoLead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Dig-n-Duke",
-    "file": "C062_Dig-n-Duke.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Modulated Lead",
-    "file": "C063_Modulated_Ld.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Waspy Lead",
-    "file": "C064_Waspy_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Mew Lead",
-    "file": "C065_Mew_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Violin Lead",
-    "file": "C066_Violin_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Oscillo Lead",
-    "file": "C067_Oscillo_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - JP Saw Lead",
-    "file": "C068_JP_Saw_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - MG Square Lead",
-    "file": "C069_MG_Sqr_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Tristar",
-    "file": "C070_Tristar.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Mod Lead",
-    "file": "C071_Mod_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Digital Lead 1",
-    "file": "C072_Digital_Ld_1.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Chubby Lead",
-    "file": "C073_Chubby_Lead.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Sneaky Leady",
-    "file": "C074_Sneaky_Leady.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - SoloNzPeaker",
-    "file": "C075_SoloNzPeaker.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Clone Zone",
-    "file": "C076_Clone_Zone.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Roland Fantom X - Legato Tkno",
-    "file": "C077_Legato_Tkno.sf2",
-    "category": "Leads"
-  },
-  {
-    "name": "Yamaha Montage - Warm Pad",
-    "file": "General_Montage_Pads_Warm.sf2",
-    "category": "Pads"
-  },
-  {
-    "name": "Yamaha Montage - Strings Section",
-    "file": "General_Montage_Strings_Section.sf2",
-    "category": "Strings"
-  },
-  {
-    "name": "Yamaha Montage - Drawbar Organ",
-    "file": "General_Montage_Organs_Drawbar.sf2",
+    "name": "CMI Organ Breath",
+    "file": "Banco de Orgaos/CMI Organ Breath.sf2",
     "category": "Organs"
   },
   {
-    "name": "Yamaha Montage - DX7",
-    "file": "General_Montage_DX7.sf2",
+    "name": "DX Organ",
+    "file": "Banco de Orgaos/DX Organ.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Montage Acordion",
+    "file": "Banco de Orgaos/Montage_Acordion.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Montage Bandoneon",
+    "file": "Banco de Orgaos/Montage_Bandoneon.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Montage Church",
+    "file": "Banco de Orgaos/Montage_Church.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Montage Drawbar",
+    "file": "Banco de Orgaos/Montage_Drawbar.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Montage Harmonica",
+    "file": "Banco de Orgaos/Montage_Harmonica.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Montage Reed",
+    "file": "Banco de Orgaos/Montage_Reed.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Montage Soul",
+    "file": "Banco de Orgaos/Montage_Soul.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Tone Organ",
+    "file": "Banco de Orgaos/Tone Organ.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Tr B3 Hammond 1",
+    "file": "Banco de Orgaos/Tr_B3_Hammond_1.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Tr B3 Hammond 4",
+    "file": "Banco de Orgaos/Tr_B3_Hammond_4.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Tr B3 Hammond 5",
+    "file": "Banco de Orgaos/Tr_B3_Hammond_5.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "Tyros Accordeon",
+    "file": "Banco de Orgaos/Tyros_Accordeon.sf2",
+    "category": "Organs"
+  },
+  {
+    "name": "JP6 Pad Soft",
+    "file": "Banco de Pads/JP6 Pad Soft.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "MightyVox Pad",
+    "file": "Banco de Pads/MightyVox Pad.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "MightyVox Universe",
+    "file": "Banco de Pads/MightyVox Universe.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Montage Bowed",
+    "file": "Banco de Pads/Montage_Bowed.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Montage fantasia",
+    "file": "Banco de Pads/Montage_fantasia.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Montage Halo",
+    "file": "Banco de Pads/Montage_Halo.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Montage Metal",
+    "file": "Banco de Pads/Montage_Metal.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Montage Polysynth",
+    "file": "Banco de Pads/Montage_Polysynth.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Montage Space Voice",
+    "file": "Banco de Pads/Montage_Space_Voice.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Montage Sweep",
+    "file": "Banco de Pads/Montage_Sweep.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Montage Warm",
+    "file": "Banco de Pads/Montage_Warm.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Snocorium",
+    "file": "Banco de Pads/Snocorium.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "StringVox Pad",
+    "file": "Banco de Pads/StringVox Pad.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Universe",
+    "file": "Banco de Pads/Universe.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Universe Choir",
+    "file": "Banco de Pads/Universe Choir.sf2",
+    "category": "Pads"
+  },
+  {
+    "name": "Bosendorfer",
+    "file": "Banco de Pianos/Bosendorfer.sf2",
     "category": "Pianos"
+  },
+  {
+    "name": "Grand Upright N",
+    "file": "Banco de Pianos/Grand_Upright__N.sf2",
+    "category": "Pianos"
+  },
+  {
+    "name": "k-pc88",
+    "file": "Banco de Pianos/k-pc88.sf2",
+    "category": "Pianos"
+  },
+  {
+    "name": "Nord Imperial Grand",
+    "file": "Banco de Pianos/Nord Imperial Grand.sf2",
+    "category": "Pianos"
+  },
+  {
+    "name": "Nord Romantic Grand",
+    "file": "Banco de Pianos/Nord Romantic Grand.sf2",
+    "category": "Pianos"
+  },
+  {
+    "name": "Nord Stage 2",
+    "file": "Banco de Pianos/Nord Stage 2.sf2",
+    "category": "Pianos"
+  },
+  {
+    "name": "RoyalGrand3D",
+    "file": "Banco de Pianos/RoyalGrand3D.sf2",
+    "category": "Pianos"
+  },
+  {
+    "name": "0B4 Strings",
+    "file": "Banco de Strings/0B4 Strings.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "0B4 Strings Sweep",
+    "file": "Banco de Strings/0B4 Strings Sweep.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "CZ Synth Strings",
+    "file": "Banco de Strings/CZ Synth Strings.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "D50 String Attack",
+    "file": "Banco de Strings/D50 String Attack.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "D50 String Pad",
+    "file": "Banco de Strings/D50 String Pad.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Korg iS50 Arp",
+    "file": "Banco de Strings/Korg_iS50_Arp.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Cello",
+    "file": "Banco de Strings/Montage_Cello.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Choir A",
+    "file": "Banco de Strings/Montage_Choir_A.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Choir O",
+    "file": "Banco de Strings/Montage_Choir_O.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Contrabass",
+    "file": "Banco de Strings/Montage_Contrabass.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Harp",
+    "file": "Banco de Strings/Montage_Harp.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Pizicatto",
+    "file": "Banco de Strings/Montage_Pizicatto.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Section",
+    "file": "Banco de Strings/Montage_Section.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Slow",
+    "file": "Banco de Strings/Montage_Slow.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Synth1",
+    "file": "Banco de Strings/Montage_Synth1.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Synth2",
+    "file": "Banco de Strings/Montage_Synth2.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Timpany",
+    "file": "Banco de Strings/Montage_Timpany.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Tremolo",
+    "file": "Banco de Strings/Montage_Tremolo.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Viola",
+    "file": "Banco de Strings/Montage_Viola.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Violin",
+    "file": "Banco de Strings/Montage_Violin.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Montage Voice",
+    "file": "Banco de Strings/Montage_Voice.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "Polisynth Flanger",
+    "file": "Banco de Strings/Polisynth Flanger.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "String Section 2",
+    "file": "Banco de Strings/String Section 2.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "SynthEsemble",
+    "file": "Banco de Strings/SynthEsemble.sf2",
+    "category": "Strings"
+  },
+  {
+    "name": "BoilerRoom",
+    "file": "Banco de Voices/BoilerRoom.sf2",
+    "category": "Voices"
+  },
+  {
+    "name": "Choir Aah",
+    "file": "Banco de Voices/Choir Aah.sf2",
+    "category": "Voices"
+  },
+  {
+    "name": "Monster Voices",
+    "file": "Banco de Voices/Monster Voices.sf2",
+    "category": "Voices"
+  },
+  {
+    "name": "Oow",
+    "file": "Banco de Voices/Oow.sf2",
+    "category": "Voices"
+  },
+  {
+    "name": "Stratches",
+    "file": "Banco de Voices/Stratches.sf2",
+    "category": "Voices"
+  },
+  {
+    "name": "Synth Vox",
+    "file": "Banco de Voices/Synth Vox.sf2",
+    "category": "Voices"
   }
 ]

@@ -40,6 +40,27 @@ final class SceneStore {
                     migrated = true;
                 }
             }
+            for (int i = 0; i < scenes.size(); i++) {
+                SynthScene scene = scenes.get(i);
+                if (!"Inicial · 6 timbres".equals(scene.name)) continue;
+                boolean hasRemovedSoundFont = false;
+                for (SlotState slot : scene.slots) {
+                    String soundFont = slot.soundFontName == null ? "" : slot.soundFontName;
+                    if (!"K-88.sf2".equalsIgnoreCase(soundFont)
+                            && !"k-pc88.sf2".equalsIgnoreCase(soundFont)
+                            && !"Roland_U20.sf2".equalsIgnoreCase(soundFont)) {
+                        hasRemovedSoundFont = true;
+                        break;
+                    }
+                }
+                if (hasRemovedSoundFont) {
+                    SynthScene replacement = defaultScene();
+                    replacement.midiChannel = scene.midiChannel;
+                    replacement.midiNote = scene.midiNote;
+                    scenes.set(i, replacement);
+                    migrated = true;
+                }
+            }
             if (migrated) write(scenes);
         }
     }
@@ -67,6 +88,12 @@ final class SceneStore {
                     slot.volume = data.optInt("volume", j == 0 ? 100 : 0);
                     slot.reverb = data.optInt("reverb", 0);
                     slot.chorus = data.optInt("chorus", 0);
+                    slot.attack = data.optInt("attack", 50);
+                    slot.decay = data.optInt("decay", 50);
+                    slot.sustain = data.optInt("sustain", 50);
+                    slot.release = data.optInt("release", 50);
+                    slot.filterCutoff = data.optInt("filterCutoff", 50);
+                    slot.resonance = data.optInt("resonance", 50);
                     slot.modulationEnabled = data.optBoolean("modulationEnabled", false);
                     slot.controllerId = data.optString("controllerId", "");
                     if (data.has("volumeCc") && !data.isNull("volumeCc")) slot.volumeCc = data.optInt("volumeCc");
@@ -97,6 +124,12 @@ final class SceneStore {
                     data.put("volume", slot.volume);
                     data.put("reverb", slot.reverb);
                     data.put("chorus", slot.chorus);
+                    data.put("attack", slot.attack);
+                    data.put("decay", slot.decay);
+                    data.put("sustain", slot.sustain);
+                    data.put("release", slot.release);
+                    data.put("filterCutoff", slot.filterCutoff);
+                    data.put("resonance", slot.resonance);
                     data.put("modulationEnabled", slot.modulationEnabled);
                     data.put("controllerId", slot.controllerId);
                     data.put("volumeCc", slot.volumeCc);
@@ -112,12 +145,12 @@ final class SceneStore {
     static SynthScene defaultScene() {
         SynthScene scene = new SynthScene("Inicial · 6 timbres");
         String[][] defaults = {
-            {"Pianos/k-pc88.sf2", "0", "0"},
-            {"Pads/General_Montage_Pads_Warm.sf2", "0", "89"},
-            {"Strings e Brass/General_Montage_Strings_Section.sf2", "0", "48"},
-            {"Organs/General_Montage_Organs_Drawbar.sf2", "0", "16"},
-            {"Pianos/General_Montage_DX7.sf2", "0", "5"},
-            {"Synths/General_Montage_Leads.sf2", "0", "81"}
+            {"K-88.sf2", "0", "0"},
+            {"Roland_U20.sf2", "0", "89"},
+            {"Roland_U20.sf2", "0", "48"},
+            {"Roland_U20.sf2", "0", "16"},
+            {"Roland_U20.sf2", "0", "5"},
+            {"Roland_U20.sf2", "0", "81"}
         };
         for (int i = 0; i < defaults.length; i++) {
             SlotState slot = new SlotState(i);

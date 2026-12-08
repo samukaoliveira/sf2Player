@@ -1,14 +1,16 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync, execFile } = require('child_process');
 const { Worker } = require('worker_threads');
 const touchCalibration = require('./touch-calibration.cjs');
+const { readStandardMidiFile } = require('./standard-midi-file.cjs');
 const {
   QApplication, QMainWindow, QWidget, QBoxLayout, Direction, QLabel,
   QPushButton, QSlider, QCheckBox, QFileDialog, FileMode, Orientation, QComboBox,
   QScrollArea, QLineEdit, QShortcut, QKeySequence, QProgressBar, ShortcutContext,
   QDialog, QIcon, QSize, DialogCode, WidgetEventTypes, AlignmentFlag,
+  DialogLabel, Option,
   QGraphicsDropShadowEffect, QColor
 } = require('@nodegui/nodegui');
 
@@ -144,6 +146,8 @@ let monitorCpuLabel;
 let monitorRamLabel;
 let monitorVoicesLabel;
 let monitorLatencyLabel;
+let monitorVoltageLabel;
+let monitorVoltageQueryPending = false;
 const monitorWindow = COMPACT_UI ? new QWidget(central) : new QDialog(window);
 monitorWindow.setWindowTitle('Monitores');
 monitorWindow.setInlineStyle('background: #ffffff; color: #1c1e21; border: 1px solid #d8dee8;');
@@ -164,21 +168,38 @@ const monitorCloseButton = button('Fechar', () => closeMonitorWindow());
 monitorCloseButton.setFixedSize(COMPACT_UI ? 84 : 100, COMPACT_UI ? 44 : 38);
 monitorTitleLayout.addWidget(monitorCloseButton);
 monitorLayout.addWidget(monitorTitleLine);
-function monitorValueRow(title) {
+function monitorValueRow(title, iconName) {
   const row = new QWidget();
   const rowLayout = new QBoxLayout(Direction.LeftToRight);
   row.setLayout(rowLayout);
   rowLayout.setContentsMargins(0, 0, 0, 0);
+  const icon = new QLabel();
+  icon.setFixedSize(24, 24);
+  icon.setScaledContents(true);
+  const iconFile = path.join(ICON_DIR, `${iconName}.svg`);
+  if (fs.existsSync(iconFile)) icon.setPixmap(new QIcon(iconFile).pixmap(24, 24));
+  rowLayout.addWidget(icon);
   rowLayout.addWidget(label(title, 'font-size: 13px; font-weight: 600; color: #475467;'), 1);
   const value = label('Desativado', 'font-size: 14px; font-weight: 700; color: #101828;');
   rowLayout.addWidget(value);
   monitorLayout.addWidget(row);
   return value;
 }
-monitorCpuLabel = monitorValueRow('CPU');
-monitorRamLabel = monitorValueRow('RAM');
-monitorVoicesLabel = monitorValueRow('Polifonia');
-monitorLatencyLabel = monitorValueRow('Latência MIDI');
+monitorCpuLabel = monitorValueRow('CPU', 'cpu');
+monitorRamLabel = monitorValueRow('RAM', 'ram');
+monitorVoicesLabel = monitorValueRow('Polifonia', 'polyphony');
+monitorLatencyLabel = monitorValueRow('Latência MIDI', 'latency');
+monitorVoltageLabel = monitorValueRow('Tensão da alimentação', 'voltage');
+function readCoreVoltage() {
+  if (monitorVoltageQueryPending) return;
+  monitorVoltageQueryPending = true;
+  execFile('vcgencmd', ['measure_volts', 'core'], { encoding: 'utf8', timeout: 700 }, (error, stdout) => {
+    monitorVoltageQueryPending = false;
+    if (!monitoringActive) return;
+    const voltage = Number(String(stdout || '').match(/volt=([0-9.]+)V/i)?.[1]);
+    monitorVoltageLabel.setText(!error && Number.isFinite(voltage) ? `${voltage.toFixed(2)} V` : 'indisponível');
+  });
+}
 function updateMonitorCpuRam() {
   try {
     const cpuLine = fs.readFileSync('/proc/stat', 'utf8').split('\n')[0];
@@ -200,6 +221,7 @@ function updateMonitorCpuRam() {
     const percent = totalKb ? Math.round((totalKb - availableKb) * 100 / totalKb) : 0;
     monitorCpuLabel.setText(cpuText);
     monitorRamLabel.setText(`${usedMb}/${totalMb} MiB · ${percent}%`);
+    readCoreVoltage();
   } catch (_) {
     monitorCpuLabel.setText('indisponível');
     monitorRamLabel.setText('indisponível');
@@ -216,6 +238,7 @@ function startMonitorPolling() {
   monitorRamLabel.setText('lendo…');
   monitorVoicesLabel.setText('lendo…');
   monitorLatencyLabel.setText(latestLatencyMs === null ? 'aguardando nota' : `${latestLatencyMs.toFixed(1)} ms`);
+  monitorVoltageLabel.setText('lendo…');
   setLatencyMeterEnabled(true);
   const refresh = () => {
     if (!monitoringActive) return;
@@ -242,6 +265,7 @@ function stopMonitorPolling() {
   monitorRamLabel.setText('Desativado');
   monitorVoicesLabel.setText('Desativado');
   monitorLatencyLabel.setText('Desativado');
+  monitorVoltageLabel.setText('Desativado');
 }
 function closeMonitorWindow() {
   stopMonitorPolling();
@@ -322,15 +346,162 @@ function updateStartupSoundFontProgress(channel, progress) {
   const overall = 20 + 80 * (completed + Math.max(0, Math.min(100, progress)) / 100) / total;
   setStartupProgress(`FluidSynth pronto · carregando timbres (${completed}/${total} concluídos)…`, overall);
 }
-function chooseStartupSoundFont() {
-  if (!startupAudioReady) return;
-  const dialog = new QFileDialog(startupDialog, 'Escolher timbre inicial', SF_DIR, 'SoundFonts (*.sf2)');
+const SOUNDFONT_CATEGORY_LABELS = {
+  "Banco de Bass": 'Baixos',
+  "Banco de Bells": 'Sinos',
+  "Banco de EP's": 'Pianos elétricos',
+  "Banco de FX": 'Efeitos',
+  "Banco de Leads": 'Leads',
+  "Banco de Orgaos": 'Órgãos',
+  "Banco de Pads": 'Pads',
+  "Banco de Pianos": 'Pianos',
+  "Banco de Strings": 'Cordas',
+  "Banco de Voices": 'Vozes',
+  'Bells e FX': 'Sinos e efeitos',
+  'Guitar e Bass': 'Guitarras e baixos',
+  Organs: 'Órgãos',
+  'Strings e Brass': 'Cordas e metais'
+};
+function listBundledSoundFonts() {
+  const files = [];
+  const visited = new Set();
+  function walk(directory, relativeDirectory = '') {
+    let realDirectory;
+    let entries;
+    try {
+      realDirectory = fs.realpathSync(directory);
+      if (visited.has(realDirectory)) return;
+      visited.add(realDirectory);
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch (_) { return; }
+    for (const entry of entries) {
+      const absolute = path.join(directory, entry.name);
+      const relative = path.join(relativeDirectory, entry.name);
+      let stat;
+      try { stat = fs.statSync(absolute); } catch (_) { continue; }
+      if (stat.isDirectory()) {
+        walk(absolute, relative);
+      } else if (stat.isFile() && path.extname(entry.name).toLowerCase() === '.sf2') {
+        const topFolder = relative.split(path.sep)[0];
+        const category = relative.includes(path.sep)
+          ? (SOUNDFONT_CATEGORY_LABELS[topFolder] || topFolder.replace(/^Banco de /, ''))
+          : 'Outros';
+        files.push({ file: absolute, relative, name: path.basename(entry.name, path.extname(entry.name)), category });
+      }
+    }
+  }
+  walk(SF_DIR);
+  return files.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+}
+function openExternalSoundFont(onSelect, title) {
+  const dialog = new QFileDialog(window, title, SF_DIR, 'SoundFonts (*.sf2)');
+  dialog.setOption(Option.DontUseNativeDialog, true);
   dialog.setFileMode(FileMode.ExistingFile);
   dialog.setNameFilter('SoundFonts (*.sf2)');
+  dialog.setLabelText(DialogLabel.Accept, 'Abrir');
+  dialog.setLabelText(DialogLabel.Reject, 'Fechar');
+  if (COMPACT_UI) dialog.setGeometry(0, 0, central.width(), central.height());
   dialog.addEventListener('accepted', () => {
-    const selected = dialog.selectedFiles();
-    if (!selected.length) return;
-    const file = selected[0];
+    const file = dialog.selectedFiles()[0];
+    if (file) onSelect(file);
+  });
+  keepDialogUntilFinished(dialog);
+  showDialog(dialog);
+}
+function openSoundFontBrowser(title, onSelect) {
+  const soundFonts = listBundledSoundFonts();
+  const categories = [...new Set(soundFonts.map(item => item.category))]
+    .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const browser = COMPACT_UI ? new QWidget(central) : new QDialog(window);
+  if (COMPACT_UI) {
+    browser.samnatDisposable = true;
+    browser.hide();
+    browser.setInlineStyle('background: #ffffff; color: #1c1e21; border: 2px solid #2e90fa; border-radius: 10px;');
+  } else {
+    browser.setWindowTitle(title);
+    browser.setMinimumSize(520, 480);
+  }
+  const browserLayout = new QBoxLayout(Direction.TopToBottom);
+  browserLayout.setContentsMargins(10, 8, 10, 8);
+  browserLayout.setSpacing(7);
+  browser.setLayout(browserLayout);
+
+  const titleRow = new QWidget();
+  const titleLayout = new QBoxLayout(Direction.LeftToRight);
+  titleRow.setLayout(titleLayout);
+  titleLayout.setContentsMargins(0, 0, 0, 0);
+  titleLayout.addWidget(label(title, 'font-size: 15px; font-weight: 700; color: #165dba;'), 1);
+  const closeButton = button('Fechar', () => closeBrowser());
+  setButtonIcon(closeButton, 'close', 14);
+  closeButton.setFixedSize(86, 42);
+  closeButton.setInlineStyle('padding: 4px 8px; border: 2px solid #2e90fa; border-radius: 8px; background: #eaf2ff; color: #0866ff; font-weight: 700;');
+  titleLayout.addWidget(closeButton);
+  browserLayout.addWidget(titleRow);
+
+  browserLayout.addWidget(label('Categoria', 'font-size: 12px; font-weight: 700; color: #475467;'));
+  const categorySelect = createMidiNavigableSelect();
+  const categoryCounts = new Map();
+  for (const item of soundFonts) categoryCounts.set(item.category, (categoryCounts.get(item.category) || 0) + 1);
+  categories.forEach(category => categorySelect.addItem(undefined, `${category} · ${categoryCounts.get(category)}`));
+  if (categories.length) categorySelect.setCurrentIndex(0);
+  categorySelect.setMinimumHeight(COMPACT_UI ? 44 : 38);
+  browserLayout.addWidget(categorySelect);
+
+  const listArea = new QScrollArea();
+  listArea.setWidgetResizable(true);
+  listArea.setInlineStyle('border: 1px solid #d8e7ff; border-radius: 8px; background: #f8fbff;');
+  browserLayout.addWidget(listArea, 1);
+  const emptyLabel = label(soundFonts.length ? 'Escolha uma categoria para ver os timbres.' : 'Nenhum SF2 instalado na biblioteca.', 'font-size: 12px; color: #667085; padding: 10px;');
+  browserLayout.addWidget(emptyLabel);
+
+  const externalButton = button('Explorar arquivos SF2…', () => {
+    closeBrowser();
+    openExternalSoundFont(onSelect, title);
+  });
+  setButtonIcon(externalButton, 'folder', 16);
+  browserLayout.addWidget(externalButton);
+
+  function closeBrowser() {
+    if (COMPACT_UI) closeCompactPanel(browser);
+    else browser.reject();
+  }
+  function renderCategory(index) {
+    const content = new QWidget();
+    const contentLayout = new QBoxLayout(Direction.TopToBottom);
+    contentLayout.setContentsMargins(6, 6, 6, 6);
+    contentLayout.setSpacing(5);
+    content.setLayout(contentLayout);
+    const category = categories[index];
+    const entries = soundFonts.filter(item => item.category === category);
+    emptyLabel.setVisible(entries.length === 0);
+    entries.forEach(item => {
+      const itemButton = button(item.name, () => {
+        closeBrowser();
+        onSelect(item.file);
+      });
+      itemButton.setToolTip(item.relative);
+      itemButton.setMinimumHeight(COMPACT_UI ? 42 : 36);
+      itemButton.setInlineStyle('padding: 7px 10px; border: 1px solid #cfe0ff; border-radius: 7px; background: #ffffff; color: #165dba; text-align: left; font-weight: 600;');
+      contentLayout.addWidget(itemButton);
+    });
+    contentLayout.addStretch(1);
+    const previous = listArea.widget();
+    listArea.setWidget(content);
+    if (previous) previous.deleteLater();
+  }
+  categorySelect.addEventListener('currentIndexChanged', renderCategory);
+  if (categories.length) renderCategory(0);
+  if (COMPACT_UI) {
+    browser.setGeometry(0, 0, central.width(), central.height());
+    showCompactPanel(browser);
+  } else {
+    keepDialogUntilFinished(browser);
+    showDialog(browser);
+  }
+}
+function chooseStartupSoundFont() {
+  if (!startupAudioReady) return;
+  openSoundFontBrowser('Escolher timbre inicial', file => {
     const slot = slots[0];
     expectStartupSoundFonts([0], `Carregando ${path.basename(file)} com o buffer ${selectedAudioBufferProfile().periodSize}×${selectedAudioBufferProfile().periods}…`);
     startupChooseButton.setEnabled(false);
@@ -343,7 +514,6 @@ function chooseStartupSoundFont() {
     beginSoundFontProgress(0);
     worker.postMessage({ type: 'load-soundfont', channel: 0, file, bank: 0, program: 0 });
   });
-  showDialog(dialog);
 }
 const MIDI_SELECT_NAV_CC = 10;
 let activeMidiSelect = null;
@@ -500,6 +670,10 @@ headerLayout.addWidget(batteryStatusLabel);
 const shutdownButton = button('Desligar');
 setButtonIcon(shutdownButton, 'power');
 shutdownButton.setInlineStyle('padding: 8px 16px; border: 1px solid #d92d20; border-radius: 8px; background: #fff5f4; color: #a12622; font-weight: 700;');
+const midiPlayerButton = button('MIDI', openMidiPlayer);
+setButtonIcon(midiPlayerButton, 'midi');
+midiPlayerButton.setToolTip('Abrir arquivos e controles de reprodução MIDI');
+midiPlayerButton.setInlineStyle('padding: 8px 12px; border: 1px solid #2e90fa; border-radius: 8px; background: #ffffff; color: #165dba; font-weight: 700;');
 const midiActivityIndicator = label('', 'background: #98a2b3; border: 1px solid #667085; border-radius: 6px;');
 midiActivityIndicator.setFixedSize(12, 12);
 let sceneDialog = null;
@@ -541,6 +715,7 @@ function openPowerDialog() {
 }
 shutdownButton.addEventListener('clicked', openPowerDialog);
 headerLayout.addWidget(midiActivityIndicator);
+headerLayout.addWidget(midiPlayerButton);
 headerLayout.addWidget(shutdownButton);
 layout.addWidget(header);
 layout.addWidget(batteryWarningLabel);
@@ -832,8 +1007,8 @@ if (COMPACT_UI) {
   settingsMenu.setMinimumWidth(400);
 }
 const settingsMenuLayout = new QBoxLayout(Direction.TopToBottom);
-settingsMenuLayout.setContentsMargins(COMPACT_UI ? 8 : 18, COMPACT_UI ? 8 : 18, COMPACT_UI ? 8 : 18, COMPACT_UI ? 8 : 18);
-settingsMenuLayout.setSpacing(COMPACT_UI ? 4 : 10);
+settingsMenuLayout.setContentsMargins(COMPACT_UI ? 3 : 18, COMPACT_UI ? 3 : 18, COMPACT_UI ? 8 : 18, COMPACT_UI ? 8 : 18);
+settingsMenuLayout.setSpacing(COMPACT_UI ? 5 : 10);
 settingsMenu.setLayout(settingsMenuLayout);
 const settingsMenuTitleRow = new QWidget();
 const settingsMenuTitleLayout = new QBoxLayout(Direction.LeftToRight);
@@ -844,13 +1019,26 @@ const settingsMenuClose = button('Fechar', () => closeSettingsMenu());
 settingsMenuClose.setFixedSize(COMPACT_UI ? 96 : 104, COMPACT_UI ? 44 : 38);
 settingsMenuTitleLayout.addWidget(settingsMenuClose);
 settingsMenuLayout.addWidget(settingsMenuTitleRow);
+const settingsMenuGridRows = [];
+let settingsMenuItemCount = 0;
 function settingsMenuItem(title, iconName, tooltip, handler) {
   const item = button(title, handler);
-  setButtonIcon(item, iconName, COMPACT_UI ? 16 : 20);
-  item.setFixedHeight(COMPACT_UI ? 42 : 58);
-  item.setInlineStyle('padding: 6px 12px; border: 1px solid #d8dee8; border-radius: 8px; background: #ffffff; color: #1c1e21; font-size: 14px; font-weight: 600; text-align: left;');
+  setButtonIcon(item, iconName, COMPACT_UI ? 20 : 20);
+  item.setFixedHeight(COMPACT_UI ? 82 : 58);
+  item.setInlineStyle(`padding: ${COMPACT_UI ? '8px 4px' : '6px 12px'}; border: 1px solid #cfe4ff; border-radius: 10px; background: #ffffff; color: #165dba; font-size: ${COMPACT_UI ? 12 : 14}px; font-weight: 700; text-align: center;`);
   item.setToolTip(tooltip);
-  settingsMenuLayout.addWidget(item);
+  const rowIndex = Math.floor(settingsMenuItemCount / 3);
+  settingsMenuItemCount++;
+  if (!settingsMenuGridRows[rowIndex]) {
+    const row = new QWidget();
+    const rowLayout = new QBoxLayout(Direction.LeftToRight);
+    row.setLayout(rowLayout);
+    rowLayout.setContentsMargins(0, 0, 0, 0);
+    rowLayout.setSpacing(COMPACT_UI ? 6 : 8);
+    settingsMenuLayout.addWidget(row);
+    settingsMenuGridRows[rowIndex] = rowLayout;
+  }
+  settingsMenuGridRows[rowIndex].addWidget(item, 1);
   return item;
 }
 function closeSettingsMenu() {
@@ -894,15 +1082,15 @@ function openMidiSettingsDialog() {
   }
   showDialog(midiSettingsDialog);
 }
-settingsMenuItem('Calibração da tela touch', 'calibration', 'Calibrar o touchscreen', () => {
+settingsMenuItem('Calibração', 'calibration', 'Calibrar o touchscreen', () => {
   closeSettingsMenu();
   setTimeout(startTouchCalibration, 180);
 });
-settingsMenuItem('Buffer e saída de áudio', 'audio', 'Selecionar saída e configurar o buffer do FluidSynth', () => {
+settingsMenuItem('Audio Buffer', 'audio', 'Selecionar saída e configurar o buffer do FluidSynth', () => {
   closeSettingsMenu();
   setTimeout(openAudioTestDialog, 100);
 });
-settingsMenuItem('Monitores', 'monitor', 'CPU, RAM, polifonia e latência', () => {
+settingsMenuItem('Monitores', 'monitor', 'CPU, RAM, polifonia, latência e tensão', () => {
   closeSettingsMenu();
   setTimeout(openMonitorWindow, 100);
 });
@@ -911,6 +1099,256 @@ settingsMenuItem('Controladores MIDI', 'midi', 'Escolher e atualizar os controla
   setTimeout(openMidiSettingsDialog, 100);
 });
 if (!COMPACT_UI) keepDialogUntilFinished(settingsMenu);
+
+let midiSequence = null;
+let midiSequenceFile = '';
+let midiSequenceEventIndex = 0;
+let midiSequencePosition = 0;
+let midiSequenceStartedAt = 0;
+let midiSequenceSpeed = 1;
+let midiSequencePlaying = false;
+let midiSequencePreparing = false;
+let midiSequencePreparedFile = '';
+let midiSequenceSoundFontFile = '';
+let midiSequenceTimer = null;
+let midiSequenceUiTimer = null;
+let midiSequencePlayRequested = false;
+let midiSequenceButton;
+let midiSequenceFileLabel;
+let midiSequenceStatus;
+let midiSequencePositionLabel;
+let midiPlayerPanel;
+
+function midiSequenceCurrentPosition() {
+  if (!midiSequence || !midiSequencePlaying) return midiSequencePosition;
+  return Math.min(midiSequence.durationMillis, midiSequencePosition + (Date.now() - midiSequenceStartedAt) * midiSequenceSpeed);
+}
+function formatMidiTime(milliseconds) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+function updateMidiSequencePosition() {
+  if (!midiSequence || !midiSequencePositionLabel) return;
+  midiSequencePosition = midiSequenceCurrentPosition();
+  midiSequencePositionLabel.setText(`${formatMidiTime(midiSequencePosition)} / ${formatMidiTime(midiSequence.durationMillis)}`);
+}
+function stopMidiSequenceTimer() {
+  clearTimeout(midiSequenceTimer);
+  clearInterval(midiSequenceUiTimer);
+  midiSequenceTimer = null;
+  midiSequenceUiTimer = null;
+}
+function scheduleMidiSequenceEvents() {
+  if (!midiSequencePlaying || !midiSequence) return;
+  const position = midiSequenceCurrentPosition();
+  const due = [];
+  while (midiSequenceEventIndex < midiSequence.events.length && midiSequence.events[midiSequenceEventIndex].timeMillis <= position + 1) {
+    due.push(midiSequence.events[midiSequenceEventIndex++]);
+  }
+  if (due.length) worker.postMessage({ type: 'midi-file-events', events: due });
+  updateMidiSequencePosition();
+  if (midiSequenceEventIndex >= midiSequence.events.length) {
+    if (position >= midiSequence.durationMillis) {
+      midiSequencePlaying = false;
+      midiSequencePosition = midiSequence.durationMillis;
+      stopMidiSequenceTimer();
+      worker.postMessage({ type: 'midi-file-stop' });
+      midiSequenceButton.setText('▶');
+      midiSequenceStatus.setText('Reprodução finalizada.');
+      updateMidiSequencePosition();
+      return;
+    }
+    midiSequenceTimer = setTimeout(scheduleMidiSequenceEvents, Math.max(1, (midiSequence.durationMillis - position) / midiSequenceSpeed));
+    return;
+  }
+  const nextTime = midiSequence.events[midiSequenceEventIndex].timeMillis;
+  midiSequenceTimer = setTimeout(scheduleMidiSequenceEvents, Math.max(0, (nextTime - position) / midiSequenceSpeed));
+}
+function startMidiSequenceClock() {
+  if (!midiSequence) return;
+  midiSequencePosition = Math.min(midiSequencePosition, midiSequence.durationMillis);
+  midiSequenceEventIndex = midiSequence.events.findIndex(event => event.timeMillis >= midiSequencePosition);
+  if (midiSequenceEventIndex < 0) midiSequenceEventIndex = midiSequence.events.length;
+  midiSequenceStartedAt = Date.now();
+  midiSequencePlaying = true;
+  midiSequenceButton.setText('Ⅱ');
+  midiSequenceStatus.setText(`Reproduzindo · ${midiSequenceSpeed.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}×`);
+  midiSequenceUiTimer = setInterval(updateMidiSequencePosition, 250);
+  scheduleMidiSequenceEvents();
+}
+function toggleMidiSequencePlayback() {
+  if (!midiSequence) { chooseMidiSequenceFile(); return; }
+  if (midiSequencePlaying) {
+    midiSequencePosition = midiSequenceCurrentPosition();
+    midiSequencePlaying = false;
+    stopMidiSequenceTimer();
+    worker.postMessage({ type: 'midi-file-stop' });
+    midiSequenceButton.setText('▶');
+    midiSequenceStatus.setText('Pausado.');
+    updateMidiSequencePosition();
+    return;
+  }
+  if (midiSequencePosition >= midiSequence.durationMillis) midiSequencePosition = 0;
+  const sourceSlot = slots.find(slot => slot.loaded && slot.file);
+  if (!sourceSlot) {
+    midiSequenceStatus.setText('Carregue um SoundFont em uma parte antes de reproduzir MIDI.');
+    return;
+  }
+  if (midiSequencePreparedFile === midiSequenceFile && midiSequenceSoundFontFile === sourceSlot.file) {
+    startMidiSequenceClock();
+    return;
+  }
+  midiSequencePreparing = true;
+  midiSequencePlayRequested = true;
+  midiSequenceStatus.setText(`Preparando canais MIDI com ${path.basename(sourceSlot.file)}…`);
+  worker.postMessage({ type: 'midi-file-prepare', file: sourceSlot.file });
+}
+function seekMidiSequenceMeasure(direction) {
+  if (!midiSequence) { chooseMidiSequenceFile(); return; }
+  const wasPlaying = midiSequencePlaying;
+  const tick = midiSequence.millisToTick(midiSequenceCurrentPosition());
+  let signature = midiSequence.signatures[0];
+  for (const item of midiSequence.signatures) { if (item.tick > tick) break; signature = item; }
+  const measureTicks = midiSequence.division * signature.numerator * 4 / signature.denominator;
+  const targetTick = Math.max(0, Math.min(midiSequence.millisToTick(midiSequence.durationMillis), tick + direction * measureTicks));
+  midiSequencePosition = midiSequence.tickToMillis(targetTick);
+  midiSequenceEventIndex = midiSequence.events.findIndex(event => event.tick >= targetTick);
+  if (midiSequenceEventIndex < 0) midiSequenceEventIndex = midiSequence.events.length;
+  worker.postMessage({ type: 'midi-file-stop' });
+  if (wasPlaying) {
+    midiSequencePlaying = false;
+    stopMidiSequenceTimer();
+    startMidiSequenceClock();
+  } else updateMidiSequencePosition();
+}
+function chooseMidiSequenceFile() {
+  const dialog = new QFileDialog(window, 'Abrir arquivo MIDI', os.homedir(), 'Arquivos MIDI (*.mid *.midi)');
+  dialog.setOption(Option.DontUseNativeDialog, true);
+  dialog.setFileMode(FileMode.ExistingFile);
+  dialog.setNameFilter('Arquivos MIDI (*.mid *.midi)');
+  dialog.setLabelText(DialogLabel.Accept, 'Abrir');
+  dialog.setLabelText(DialogLabel.Reject, 'Fechar');
+  if (COMPACT_UI) dialog.setGeometry(0, 0, central.width(), central.height());
+  dialog.addEventListener('accepted', () => {
+    const file = dialog.selectedFiles()[0];
+    if (!file) return;
+    try {
+      if (midiSequencePlaying) {
+        midiSequencePosition = midiSequenceCurrentPosition();
+        midiSequencePlaying = false;
+        stopMidiSequenceTimer();
+        worker.postMessage({ type: 'midi-file-stop' });
+      }
+      const sequence = readStandardMidiFile(file);
+      if (!sequence.events.length) throw new Error('O arquivo MIDI não contém eventos de reprodução.');
+      midiSequence = sequence;
+      midiSequenceFile = file;
+      midiSequencePreparedFile = '';
+      midiSequencePosition = 0;
+      midiSequenceEventIndex = 0;
+      midiSequenceFileLabel.setText(path.basename(file));
+      midiSequenceStatus.setText(`Pronto · ${sequence.events.length} eventos · ${sequence.division} ticks/semínima`);
+      midiSequenceButton.setText('▶');
+      updateMidiSequencePosition();
+    } catch (error) {
+      midiSequenceStatus.setText(`Não foi possível abrir o MIDI: ${error.message}`);
+    }
+  });
+  keepDialogUntilFinished(dialog);
+  showDialog(dialog);
+}
+function openMidiPlayer() {
+  if (!midiPlayerPanel) return;
+  const width = Math.max(220, Math.floor(central.width() / 2));
+  const height = Math.max(1, central.height());
+  midiPlayerPanel.setGeometry(Math.max(0, central.width() - width), 0, width, height);
+  midiPlayerPanel.show();
+  midiPlayerPanel.raise();
+  midiPlayerPanel.update();
+}
+function closeMidiPlayer() {
+  if (!midiPlayerPanel) return;
+  if (midiSequencePlaying) {
+    midiSequencePosition = midiSequenceCurrentPosition();
+    midiSequencePlaying = false;
+    stopMidiSequenceTimer();
+    worker.postMessage({ type: 'midi-file-stop' });
+    midiSequenceButton.setText('▶');
+  }
+  midiPlayerPanel.hide();
+}
+midiPlayerPanel = new QWidget(central);
+midiPlayerPanel.setInlineStyle('background: #ffffff; color: #1c1e21; border-left: 2px solid #2e90fa;');
+midiPlayerPanel.hide();
+const midiPlayerLayout = new QBoxLayout(Direction.TopToBottom);
+midiPlayerLayout.setContentsMargins(8, 8, 8, 8);
+midiPlayerLayout.setSpacing(8);
+midiPlayerPanel.setLayout(midiPlayerLayout);
+const midiPlayerTitleRow = new QWidget();
+const midiPlayerTitleLayout = new QBoxLayout(Direction.LeftToRight);
+midiPlayerTitleRow.setLayout(midiPlayerTitleLayout);
+midiPlayerTitleRow.setMinimumHeight(48);
+midiPlayerTitleLayout.setContentsMargins(0, 0, 0, 0);
+midiPlayerTitleLayout.addWidget(label('Player MIDI', 'font-size: 15px; font-weight: 700; color: #165dba;'), 1);
+const midiPlayerCloseButton = button('Fechar', closeMidiPlayer);
+setButtonIcon(midiPlayerCloseButton, 'close', 16);
+midiPlayerCloseButton.setToolTip('Fechar o painel MIDI');
+midiPlayerCloseButton.setFixedSize(88, 44);
+midiPlayerCloseButton.setInlineStyle('padding: 4px 8px; border: 2px solid #2e90fa; border-radius: 9px; background: #eaf2ff; color: #0866ff; font-size: 13px; font-weight: 700;');
+midiPlayerTitleLayout.addWidget(midiPlayerCloseButton);
+midiPlayerLayout.addWidget(midiPlayerTitleRow);
+const midiPlayerOpenFileButton = button('Abrir arquivo MIDI', chooseMidiSequenceFile);
+setButtonIcon(midiPlayerOpenFileButton, 'folder', 18);
+midiPlayerOpenFileButton.setFixedHeight(52);
+midiPlayerLayout.addWidget(midiPlayerOpenFileButton);
+midiSequenceFileLabel = label('Nenhum arquivo selecionado', 'font-size: 12px; font-weight: 600; color: #344054;');
+midiSequenceFileLabel.setWordWrap(true);
+midiPlayerLayout.addWidget(midiSequenceFileLabel);
+midiSequencePositionLabel = label('0:00 / 0:00', 'font-size: 13px; font-weight: 700; color: #165dba;');
+midiPlayerLayout.addWidget(midiSequencePositionLabel);
+const midiPlayerSeekRow = new QWidget();
+const midiPlayerSeekLayout = new QBoxLayout(Direction.LeftToRight);
+midiPlayerSeekRow.setLayout(midiPlayerSeekLayout);
+midiPlayerSeekLayout.setContentsMargins(0, 0, 0, 0);
+const midiPreviousMeasureButton = button('|◀', () => seekMidiSequenceMeasure(-1));
+midiPreviousMeasureButton.setFixedSize(48, 52);
+midiPlayerSeekLayout.addWidget(midiPreviousMeasureButton, 1);
+midiSequenceButton = button('▶', toggleMidiSequencePlayback);
+midiSequenceButton.setFixedSize(58, 58);
+midiSequenceButton.setInlineStyle('padding: 4px; border: 2px solid #2e90fa; border-radius: 12px; background: #eaf2ff; color: #0866ff; font-size: 20px; font-weight: 700;');
+midiPlayerSeekLayout.addWidget(midiSequenceButton, 1);
+const midiNextMeasureButton = button('▶|', () => seekMidiSequenceMeasure(1));
+midiNextMeasureButton.setFixedSize(48, 52);
+midiPlayerSeekLayout.addWidget(midiNextMeasureButton, 1);
+midiPlayerLayout.addWidget(midiPlayerSeekRow);
+const midiPlayerSpeedRow = new QWidget();
+const midiPlayerSpeedLayout = new QBoxLayout(Direction.LeftToRight);
+midiPlayerSpeedRow.setLayout(midiPlayerSpeedLayout);
+midiPlayerSpeedLayout.setContentsMargins(0, 0, 0, 0);
+midiPlayerSpeedLayout.addWidget(label('Velocidade', 'font-size: 12px; font-weight: 700; color: #475467;'));
+const midiPlayerSpeed = createMidiNavigableSelect();
+[0.5, 0.75, 1, 1.25, 1.5, 2].forEach(speed => midiPlayerSpeed.addItem(undefined, `${speed}×`));
+midiPlayerSpeed.setCurrentIndex(2);
+midiPlayerSpeed.setMinimumHeight(42);
+midiPlayerSpeed.addEventListener('currentIndexChanged', index => {
+  const speed = [0.5, 0.75, 1, 1.25, 1.5, 2][index];
+  if (!speed || speed === midiSequenceSpeed) return;
+  const position = midiSequenceCurrentPosition();
+  midiSequenceSpeed = speed;
+  if (midiSequencePlaying) {
+    midiSequencePlaying = false;
+    stopMidiSequenceTimer();
+    midiSequencePosition = position;
+    startMidiSequenceClock();
+  }
+});
+midiPlayerSpeedLayout.addWidget(midiPlayerSpeed, 1);
+midiPlayerLayout.addWidget(midiPlayerSpeedRow);
+midiSequenceStatus = label('Selecione um arquivo MIDI para começar.', 'font-size: 12px; color: #165dba; padding: 7px; background: #e7f3ff; border: 1px solid #cfe4ff; border-radius: 7px;');
+midiSequenceStatus.setWordWrap(true);
+midiPlayerLayout.addWidget(midiSequenceStatus);
+midiPlayerLayout.addStretch(1);
+
 function setAudioTestStatus(message) {
   status.setText(message);
   audioDialogStatus.setText(message);
@@ -1305,14 +1743,9 @@ function removeSlot(channel) {
 }
 
 function chooseSoundFont(channel) {
-  if (clearingScene) return;
-  const dialog = new QFileDialog(window, `SoundFont do canal ${channel + 1}`, SF_DIR, 'SoundFonts (*.sf2)');
-  dialog.setFileMode(FileMode.ExistingFile);
-  dialog.setNameFilter('SoundFonts (*.sf2)');
-  dialog.addEventListener('accepted', () => {
-  const selected = dialog.selectedFiles();
-  if (!selected.length || !slots[channel] || !rows[channel]) return;
-  const file = selected[0];
+  if (clearingScene || !slots[channel] || !rows[channel]) return;
+  openSoundFontBrowser(`Timbres · parte ${channel + 1}`, file => {
+  if (!slots[channel] || !rows[channel]) return;
   slots[channel].loaded = false;
   rows[channel].test.setEnabled(false);
   rows[channel].modulation.setEnabled(audioReady);
@@ -1330,8 +1763,6 @@ function chooseSoundFont(channel) {
     ? `Carregando ${path.basename(file)} no canal ${channel + 1}...`
     : `SF2 selecionado; aguardando áudio. Estado: ${audioStartupStage}`);
   });
-  keepDialogUntilFinished(dialog);
-  showDialog(dialog);
 }
 
 function beginSoundFontProgress(channel) {
@@ -1703,6 +2134,7 @@ const systemSoundFont = ['/usr/share/sounds/sf2/FluidR3_GM.sf2', '/usr/share/sou
   .find(file => fs.existsSync(file));
 
 const keyboard = new QWidget();
+const keyboardKeyHeight = COMPACT_UI ? 58 : 115;
 const keyboardLayout = new QBoxLayout(Direction.TopToBottom);
 keyboard.setLayout(keyboardLayout);
 keyboardLayout.setContentsMargins(12, 10, 12, 10);
@@ -1710,18 +2142,18 @@ keyboardLayout.setSpacing(7);
 keyboard.setInlineStyle('background: #ffffff; border: 1px solid #e1e5eb; border-radius: 11px;');
 keyboardLayout.addWidget(label('Teclado virtual', 'font-size: 13px; font-weight: 700; color: #344054;'));
 const keybed = new QWidget();
-keybed.setMinimumHeight(115);
-keybed.setFixedHeight(115);
+keybed.setMinimumHeight(keyboardKeyHeight);
+keybed.setFixedHeight(keyboardKeyHeight);
 keybed.setInlineStyle('background: #ffffff;');
 keyboardLayout.addWidget(keybed);
 
-// Five octaves (C2–B6), with white keys spanning the bed and black keys
+// Four compact octaves or five desktop octaves, with white keys spanning the bed and black keys
 // positioned over their usual semitone boundaries.
 const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const blackPitchClasses = [1, 3, 6, 8, 10];
 const whiteNotes = [];
-const keyboardLowestNote = COMPACT_UI ? 48 : 36;
-const keyboardHighestNote = COMPACT_UI ? 71 : 95;
+const keyboardLowestNote = COMPACT_UI ? 36 : 36;
+const keyboardHighestNote = COMPACT_UI ? 83 : 95;
 for (let note = keyboardLowestNote; note <= keyboardHighestNote; note++) {
   if (!blackPitchClasses.includes(note % 12)) whiteNotes.push(note);
 }
@@ -1802,7 +2234,7 @@ function resizePiano(width = keybed.width()) {
   const actualWidth = Math.floor(width);
   if (actualWidth <= 0) return;
 
-  const height = 115;
+  const height = keyboardKeyHeight;
   const whiteWidth = actualWidth / whiteKeys.length;
   const blackWidth = whiteWidth * 0.62;
   const blackHeight = Math.round(height * 0.63);
@@ -2887,16 +3319,22 @@ function installCompactUi() {
     compactHeaderLayout.addWidget(compactLogo);
   }
   compactHeaderLayout.addWidget(midiActivityIndicator);
+  const compactMidiPlayerButton = button('', openMidiPlayer);
+  setButtonIcon(compactMidiPlayerButton, 'midi', 17);
+  compactMidiPlayerButton.setFixedSize(58, 46);
+  compactMidiPlayerButton.setInlineStyle('padding: 0; border: 1px solid #2e90fa; border-radius: 7px; background: #ffffff;');
+  compactMidiPlayerButton.setToolTip('Abrir arquivos e controles MIDI');
+  compactHeaderLayout.addWidget(compactMidiPlayerButton);
   const scenesButton = button('', () => COMPACT_UI ? showCompactPanel(sceneDialog) : showDialog(sceneDialog));
   setButtonIcon(scenesButton, 'play', 14);
-  scenesButton.setFixedSize(80, 46);
+  scenesButton.setFixedSize(58, 46);
   scenesButton.setIconSize(new QSize(22, 22));
   scenesButton.setInlineStyle('padding: 0; border: 1px solid #2e90fa; border-radius: 7px; background: #ffffff;');
   scenesButton.setToolTip('Abrir cenas e pads MIDI');
   compactHeaderLayout.addWidget(scenesButton);
   const connectionsButton = button('', openSettingsMenu);
   setButtonIcon(connectionsButton, 'settings', 17);
-  connectionsButton.setFixedSize(80, 46);
+  connectionsButton.setFixedSize(58, 46);
   connectionsButton.setInlineStyle('padding: 0; border: 1px solid #fdb022; border-radius: 7px; background: #ffffff;');
   connectionsButton.setToolTip('Calibração, buffer, controladores MIDI e monitores');
   compactHeaderLayout.addWidget(connectionsButton);
@@ -2912,7 +3350,7 @@ function installCompactUi() {
     keyboardButton.setIcon(new QIcon(octaveKeyboardIcon));
     keyboardButton.setIconSize(new QSize(53, 26));
   }
-  keyboardButton.setFixedSize(80, 37);
+  keyboardButton.setFixedSize(58, 37);
   keyboardButton.setInlineStyle('padding: 0; border: 1px solid #344054; border-radius: 7px; background: #ffffff;');
   keyboardButton.setToolTip('Mostrar teclado virtual');
   compactHeaderLayout.addWidget(keyboardButton);
@@ -2921,13 +3359,13 @@ function installCompactUi() {
   slotCountLabel.hide();
   addSlotButton.setText('');
   setButtonIcon(addSlotButton, 'add', 18);
-  addSlotButton.setFixedSize(80, 46);
+  addSlotButton.setFixedSize(58, 46);
   addSlotButton.setInlineStyle('padding: 0; border: 1px solid #12b76a; border-radius: 7px; background: #ffffff;');
   addSlotButton.setToolTip('Adicionar teclado/parte');
   compactHeaderLayout.addWidget(addSlotButton);
   const compactPowerButton = button('', () => shutdownButton.click());
   setButtonIcon(compactPowerButton, 'power', 17);
-  compactPowerButton.setFixedSize(80, 46);
+  compactPowerButton.setFixedSize(58, 46);
   compactPowerButton.setInlineStyle('padding: 0; border: 1px solid #d92d20; border-radius: 7px; background: #fff5f4;');
   compactPowerButton.setToolTip('Desligar');
   compactHeaderLayout.addWidget(compactPowerButton);
@@ -2946,6 +3384,17 @@ function installCompactUi() {
 }
 
 worker.on('message', message => {
+  if (message.type === 'midi-file-ready') {
+    midiSequencePreparing = false;
+    midiSequencePreparedFile = midiSequenceFile;
+    midiSequenceSoundFontFile = message.file;
+    midiSequenceStatus.setText(`SoundFont pronto · ${message.presetCount} presets · canais independentes do MIDI físico.`);
+    if (midiSequencePlayRequested) {
+      midiSequencePlayRequested = false;
+      startMidiSequenceClock();
+    }
+    return;
+  }
   if (message.type === 'midi-output-disabled') {
     closeFluidSynthMidiOutput();
     activeMidiNoteRoutes.clear();

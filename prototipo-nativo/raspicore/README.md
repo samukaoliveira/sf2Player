@@ -39,16 +39,16 @@ apagar compilações anteriores. O empacotamento reutiliza o mesmo container
 persistente do build ARM64; não reinstala dependências APT a cada execução. O
 empacotador não inclui SoundFonts na extensão; ela declara a extensão oficial
 `alsa.tcz` como dependência para disponibilizar os módulos de áudio do kernel.
-O instalador copia somente cinco bancos de teste: `Pianos/k-pc88.sf2`,
-`Pads/General_Montage_Pads_Warm.sf2`,
-`Strings e Brass/General_Montage_Strings_Section.sf2`,
-`Organs/General_Montage_Organs_Drawbar.sf2` e
-`Synths/General_Montage_Leads.sf2`.
+O instalador copia os 130 SoundFonts que acompanham a versão Android e os
+cinco timbres necessários à cena inicial da versão nativa,
+preservando as categorias em `Banco de Pianos`, `Banco de EP's`, `Banco de
+Pads` e demais pastas. Os 130 bancos Android ocupam aproximadamente 1,3 GB; o
+instalador calcula o espaço necessário e não sobrescreve arquivos que já existam.
 
 ## 2. Preparar a imagem que já foi baixada
 
 Grave a imagem piCore em um pendrive e expanda a partição ext4 `p2` para caber a
-extensão, esses cinco SF2 e ao menos 512 MB livres. A imagem baixada tem uma
+extensão, os 130 SF2 Android, os cinco timbres iniciais e ao menos 512 MB livres. A imagem baixada tem uma
 `p2` de 16 MB, insuficiente para o app e os SoundFonts. Depois de montar as
 duas partições no Ubuntu, execute:
 
@@ -58,7 +58,7 @@ sudo ./raspicore/install-picore-usb.sh /ponto/de/montagem/da-p2 /ponto/de/montag
 
 O primeiro argumento é a partição ext4 que contém `tce/`; o segundo é a
 partição FAT de boot com `config.txt`. O instalador verifica espaço, copia a
-extensão e somente os cinco SF2 listados acima sem sobrescrever arquivos
+extensão, os 130 SF2 Android e os cinco timbres iniciais sem sobrescrever arquivos
 existentes, adiciona a extensão a `onboot.lst` (incluindo a dependência ALSA),
 ativa o início automático e configura o overlay MPI3501/XPT2046. O primeiro
 boot precisa de rede cabeada para baixar `alsa.tcz` e os módulos de kernel

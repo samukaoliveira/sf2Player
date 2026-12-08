@@ -4,6 +4,8 @@ const { spawn } = require('child_process');
 const { parentPort } = require('worker_threads');
 
 const CHANNELS = 8;
+const FILE_MIDI_CHANNEL_BASE = CHANNELS;
+const FILE_MIDI_CHANNELS = 16;
 const SAMPLE_RATE = 44100;
 let audioBufferSettings = {
   periodSize: Number.parseInt(process.env.SAMNAT_AUDIO_PERIOD_SIZE, 10) || 256,
@@ -22,6 +24,8 @@ const channelModulationEnabled = new Map(Array.from({ length: CHANNELS }, (_, ch
 const channelModulationValues = new Map(Array.from({ length: CHANNELS }, (_, channel) => [channel, 0]));
 const activeKeyboardNotes = new Map();
 const activeMidiNotes = new Map();
+let fileMidiSoundFontId = null;
+const fileMidiBanks = Array.from({ length: FILE_MIDI_CHANNELS }, () => ({ msb: 0, lsb: 0 }));
 let audioDevice = null;
 let fluidsynth = null;
 let fluidsynthStderr = '';
@@ -256,7 +260,7 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
   audioDriverError = '';
   const args = [
     ...audio.args,
-    '-m', 'alsa_seq', '-K', '16', '-r', String(SAMPLE_RATE), '-g', String(SYNTH_MASTER_GAIN), '-C', '0', '-R', '0',
+    '-m', 'alsa_seq', '-K', '24', '-r', String(SAMPLE_RATE), '-g', String(SYNTH_MASTER_GAIN), '-C', '0', '-R', '0',
     '-z', String(bufferSettings.periodSize), '-c', String(bufferSettings.periods),
     '-o', `synth.polyphony=${SYNTH_POLYPHONY}`,
     '-o', 'synth.cpu-cores=4',
@@ -422,6 +426,80 @@ async function loadSoundFont(channel, file, requestedBank = 0, requestedProgram 
     requestedBank: bank, requestedProgram: program,
     usedFallback: !requested
   });
+}
+
+async function prepareFileMidi(file) {
+  const filename = path.resolve(file);
+  const key = filename.toLowerCase();
+  let entry = soundFonts.get(key);
+  if (!entry) {
+    const output = await loadSoundFontCommand(FILE_MIDI_CHANNEL_BASE, filename);
+    const idMatch = output.match(/loaded SoundFont has ID\s+(\d+)/i);
+    if (!idMatch) throw new Error(`FluidSynth não confirmou a carga do SF2 “${path.basename(filename)}”.`);
+    const id = Number(idMatch[1]);
+    const presets = parsePresets(await command(`inst ${id}`, 15000));
+    if (!presets.length) throw new Error(`O SoundFont “${path.basename(filename)}” não tem presets legíveis.`);
+    entry = { id, presets };
+    soundFonts.set(key, entry);
+  }
+  fileMidiSoundFontId = entry.id;
+  const commands = [];
+  for (let channel = 0; channel < FILE_MIDI_CHANNELS; channel++) {
+    fileMidiBanks[channel] = { msb: 0, lsb: 0 };
+    const preset = entry.presets.find(item => item.bank === 0 && item.program === 0) || entry.presets[0];
+    commands.push(`select ${FILE_MIDI_CHANNEL_BASE + channel} ${entry.id} ${preset.bank} ${preset.program}`);
+    commands.push(`cc ${FILE_MIDI_CHANNEL_BASE + channel} 64 0`);
+    commands.push(`cc ${FILE_MIDI_CHANNEL_BASE + channel} 123 0`);
+  }
+  await sendMidiBatch(commands);
+  parentPort.postMessage({ type: 'midi-file-ready', file: filename, presetCount: entry.presets.length });
+}
+
+function fileMidiChannel(channel) {
+  return FILE_MIDI_CHANNEL_BASE + (Number(channel) & 0x0f);
+}
+
+async function sendFileMidiEvents(events) {
+  if (!fileMidiSoundFontId) throw new Error('Selecione um arquivo MIDI antes de enviar eventos.');
+  const commands = [];
+  for (const event of events || []) {
+    const channel = fileMidiChannel(event.channel);
+    const index = channel - FILE_MIDI_CHANNEL_BASE;
+    switch (event.command) {
+      case 0x80:
+        commands.push(`noteoff ${channel} ${event.data1}`);
+        break;
+      case 0x90:
+        commands.push(event.data2 > 0
+          ? `noteon ${channel} ${event.data1} ${event.data2}`
+          : `noteoff ${channel} ${event.data1}`);
+        break;
+      case 0xb0:
+        commands.push(`cc ${channel} ${event.data1} ${event.data2}`);
+        if (event.data1 === 0) fileMidiBanks[index].msb = event.data2;
+        if (event.data1 === 32) fileMidiBanks[index].lsb = event.data2;
+        break;
+      case 0xc0: {
+        const bank = fileMidiBanks[index].msb * 128 + fileMidiBanks[index].lsb;
+        commands.push(`select ${channel} ${fileMidiSoundFontId} ${bank} ${event.data1}`);
+        break;
+      }
+      case 0xe0:
+        commands.push(`pitch_bend ${channel} ${event.data1 | (event.data2 << 7)}`);
+        break;
+      default:
+        break;
+    }
+  }
+  await sendMidiBatch(commands);
+}
+
+async function stopFileMidi() {
+  const commands = [];
+  for (let channel = FILE_MIDI_CHANNEL_BASE; channel < FILE_MIDI_CHANNEL_BASE + FILE_MIDI_CHANNELS; channel++) {
+    commands.push(`cc ${channel} 64 0`, `cc ${channel} 123 0`, `cc ${channel} 120 0`, `pitch_bend ${channel} 8192`);
+  }
+  await sendMidiBatch(commands);
 }
 
 function channelsFor(channel) {
@@ -618,6 +696,19 @@ async function handleMessage(message) {
       await loadSoundFont(message.channel, message.file, message.bank, message.program);
       return;
     }
+    if (message.type === 'midi-file-prepare') {
+      if (!fluidsynth) throw new Error(lastAudioError || 'FluidSynth ainda não abriu uma saída de áudio.');
+      await prepareFileMidi(message.file);
+      return;
+    }
+    if (message.type === 'midi-file-events') {
+      await sendFileMidiEvents(message.events);
+      return;
+    }
+    if (message.type === 'midi-file-stop') {
+      if (fluidsynth) await stopFileMidi();
+      return;
+    }
     if (message.type === 'midi-notes-batch' && fluidsynth) {
       const commands = [];
       const dispatched = [];
@@ -765,6 +856,8 @@ async function handleMessage(message) {
       channelPresets.clear();
       activeKeyboardNotes.clear();
       activeMidiNotes.clear();
+      fileMidiSoundFontId = null;
+      if (fluidsynth) await stopFileMidi();
       for (let channel = 0; channel < CHANNELS; channel++) {
         channelVolumes.set(channel, 85);
         channelModulationEnabled.set(channel, false);

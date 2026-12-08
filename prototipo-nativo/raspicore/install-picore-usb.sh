@@ -7,7 +7,15 @@ TCE_MOUNT=${1:-}
 BOOT_MOUNT=${2:-}
 EXTENSION=${SAMNAT_PICORE_EXTENSION:-$RASPICORE_DIR/release-picore/SamNatSynth.tcz}
 SOUNDFONTS_DIR=${SAMNAT_SOUNDFONTS_DIR:-$PROJECT_ROOT/soundfonts}
-SF2_FILES=(
+# Include the complete Android timbre library in the persistent user data
+# folder. The pre-existing native banks remain available in the source tree;
+# only the Android additions are copied by this installer.
+mapfile -d '' SF2_FILES < <(
+	find "$SOUNDFONTS_DIR" -mindepth 1 \
+		\( -path "$SOUNDFONTS_DIR/Banco de *" -o -path "$SOUNDFONTS_DIR/Roland_U20.sf2" \) \
+		-type f -iname '*.sf2' -printf '%P\0' | sort -z
+)
+SF2_FILES+=(
 	'Pianos/k-pc88.sf2'
 	'Pads/General_Montage_Pads_Warm.sf2'
 	'Strings e Brass/General_Montage_Strings_Section.sf2'
@@ -68,8 +76,8 @@ if ! grep -Fxq 'SamNatSynth.tcz' "$TCE_DIR/onboot.lst" 2>/dev/null; then
 	printf '%s\n' 'SamNatSynth.tcz' >> "$TCE_DIR/onboot.lst"
 fi
 
-# Keep only the five test banks on the persistent TCE partition, preserving
-# the relative folders used by the app's default scene. Never overwrite files.
+# Install all Android banks, preserving category folders. Never overwrite
+# existing files in the user's persistent SoundFont library.
 for relative_path in "${SF2_FILES[@]}"; do
 	destination="$DATA_ROOT/soundfonts/$relative_path"
 	if [[ ! -e "$destination" ]]; then
@@ -84,7 +92,7 @@ if [[ -n "$BOOT_MOUNT" ]]; then
 fi
 
 sync
-echo "SamNat Synth instalado no piCore: extensão, inicialização automática e ${#SF2_FILES[@]} SoundFonts de teste persistentes."
+echo "SamNat Synth instalado no piCore: extensão, inicialização automática e ${#SF2_FILES[@]} SoundFonts Android e de inicialização persistentes."
 printf 'SoundFonts: %s bytes; extensão: %s bytes; reserva adicional: 512 MiB.\n' "$SF2_BYTES" "$EXT_BYTES"
 echo "TCE: $TCE_DIR"
 if [[ -n "$BOOT_MOUNT" ]]; then echo "Boot config atualizado: $BOOT_MOUNT/config.txt"; fi

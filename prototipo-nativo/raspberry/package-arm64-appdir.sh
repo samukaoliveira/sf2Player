@@ -36,7 +36,7 @@ if [[ ! -f "$QT_PLUGIN_ROOT/platforms/libqlinuxfb.so" ]]; then
 fi
 
 mkdir -p "$APPDIR/dist" "$QT_HOME/lib" "$QT_HOME/plugins" "$APPDIR/lib/audio"
-for file in index.js audio-worker.cjs touch-calibration.cjs soundfont-catalog.json; do
+for file in index.js audio-worker.cjs touch-calibration.cjs standard-midi-file.cjs soundfont-catalog.json; do
 	cp -p "$APP_SOURCE/src/$file" "$APPDIR/dist/$file"
 done
 cp -a "$APP_SOURCE/src/icons" "$APPDIR/dist/icons"

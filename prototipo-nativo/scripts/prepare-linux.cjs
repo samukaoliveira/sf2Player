@@ -20,7 +20,7 @@ for (const required of [
 
 fs.rmSync(output, { recursive: true, force: true });
 fs.mkdirSync(output, { recursive: true });
-for (const filename of ['index.js', 'audio-worker.cjs', 'touch-calibration.cjs', 'soundfont-catalog.json']) {
+for (const filename of ['index.js', 'audio-worker.cjs', 'touch-calibration.cjs', 'standard-midi-file.cjs', 'soundfont-catalog.json']) {
   fs.copyFileSync(path.join(source, filename), path.join(output, filename));
 }
 fs.cpSync(path.join(source, 'icons'), path.join(output, 'icons'), { recursive: true });

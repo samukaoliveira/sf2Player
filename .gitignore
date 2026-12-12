@@ -129,3 +129,22 @@ prototipo-nativo/soundfonts/
 /prototipo-nativo/embedded/output/
 /temp-spessa/
 /spessasynth_lib-4.0.0.tgz
+
+# Imagens piCore e artefatos gerados ao compilar o kernel Raspberry Pi
+*.img
+*.img.gz
+*.tcz
+*.tcz.dep
+*.tcz.md5.txt
+*.ko
+*.o
+*.mod
+*.mod.c
+*.cmd
+Module.symvers
+modules.order
+System.map
+vmlinux
+zImage
+Image
+*.apk

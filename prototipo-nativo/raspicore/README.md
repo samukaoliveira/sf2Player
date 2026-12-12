@@ -107,6 +107,59 @@ ser escalonados nele. Slots com volume zero são excluídos do roteamento de nov
 notas MIDI e do teclado virtual; as notas já iniciadas ainda recebem seus
 eventos de encerramento.
 
+### Perfil agressivo de latência PWM
+
+No PCM onboard BCM2835, o app usa `hw:` direto para evitar a camada de conversão
+`plughw`; se a abertura direta falhar, tenta `plughw` automaticamente. Outros
+dispositivos, como DACs USB, continuam usando `plughw`. O app solicita prioridade
+de áudio 85 e muda o governador de CPU para `performance`.
+Em uma instalação sem perfil salvo, o perfil compacto inicial passa a ser
+`320x3`; uma configuração já salva pelo usuário continua prevalecendo. Essas
+mudanças reduzem trabalho e variação de frequência na CPU.
+
+Em **Configurações → Audio Buffer**, o seletor **CPU** permite comparar três
+afinidades: 2 núcleos para síntese e a thread de áudio autorizada a rodar nas
+CPUs 2–3 (padrão), 3 núcleos para síntese e CPU 3 para áudio, ou 4 núcleos de
+síntese com áudio compartilhado entre os quatro. A thread de áudio é única; no
+perfil 2+2, o Linux escolhe entre as duas CPUs permitidas. Aplicar um perfil
+reinicia o FluidSynth e recarrega os timbres. O monitor mostra a carga total de
+cada CPU e identifica a distribuição selecionada.
+
+O instalador também remove o antigo bloco SamNat que limitava o `arm_freq` a
+1300 MHz. Sem uma frequência manual, o Pi 3B+ volta ao máximo padrão de
+1400 MHz; o firmware ainda pode reduzir o clock por temperatura ou alimentação.
+O script `set-picore-clock-usb.sh` mantém esse comportamento e preserva uma
+cópia anterior do `config.txt`.
+
+Para permitir períodos reais abaixo de 444 frames, o kernel precisa do patch
+`kernel-patches/0001-bcm2835-audio-5ms-period.patch`. Ele reduz a restrição do
+driver BCM2835 de 10 ms para 5 ms e reduz a restrição mínima do período de 1 KiB
+para 896 bytes. A 44,1 kHz, estéreo S16_LE e alinhamento de 16 bytes, o período
+mínimo negociável passa a 224 frames (5,08 ms); com o padrão `320x3`, o buffer
+esperado é 960 frames (21,77 ms). Esses tempos descrevem o tamanho configurado
+do buffer, não o valor instantâneo de `delay`.
+
+O firmware continua atualizando a posição aproximadamente a cada 10 ms. O
+driver já preserva o offset entre períodos e notifica o ALSA uma vez por
+atualização; o núcleo PCM consulta a posição atual mesmo se mais de um período
+passou. Assim, reduzir o período configurado não aumenta artificialmente a
+frequência de notificações VCHIQ.
+
+O build padrão de `SamNatSynth.tcz` não recompila o kernel. Aplique o patch à
+árvore exata do kernel piCore 6.1.68 e recompile `bcm2835-audio` usando a
+configuração e os símbolos (`Module.symvers`) desse kernel:
+
+```sh
+sh ./raspicore/apply-picore-audio-kernel-patch.sh /caminho/para/linux-piCore-6.1.68
+```
+
+O módulo customizado precisa substituir o `snd-bcm2835.ko` do pacote
+`alsa-modules-6.1.68-piCore-v8.tcz` e ser carregado antes de iniciar o app. Sem
+esse módulo, a negociação continuará em 444 frames por período. O kernel
+piCore compatível, sua configuração e `Module.symvers` não estão incluídos
+neste repositório, então o patch está preparado, mas o módulo não é compilado
+nem instalado automaticamente pelo build da extensão.
+
 ### LCD MPI3501 e XPT2046 no piCore 14.1
 
 Para a imagem com kernel `6.1.68-piCore-v8`, o script

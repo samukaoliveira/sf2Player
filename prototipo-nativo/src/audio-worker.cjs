@@ -11,6 +11,14 @@ let audioBufferSettings = {
   periodSize: Number.parseInt(process.env.SAMNAT_AUDIO_PERIOD_SIZE, 10) || 256,
   periods: Number.parseInt(process.env.SAMNAT_AUDIO_PERIODS, 10) || 4
 };
+const AUDIO_CPU_LAYOUTS = {
+  'synth3-audio1': { synthCores: 3, synthMask: '0x7', audioMask: '0x8' },
+  'synth4-shared': { synthCores: 4, synthMask: '0xf', audioMask: '0xf' },
+  'synth2-audio2': { synthCores: 2, synthMask: '0x3', audioMask: '0xc' }
+};
+let audioCpuLayoutId = AUDIO_CPU_LAYOUTS[process.env.SAMNAT_CPU_LAYOUT]
+  ? process.env.SAMNAT_CPU_LAYOUT
+  : 'synth3-audio1';
 // FluidSynth shares this voice pool across all loaded MIDI parts. Keep the
 // ceiling at the measured real-time limit so FluidSynth steals lower-priority
 // voices before rendering load starts delaying incoming notes.
@@ -41,6 +49,8 @@ let messageQueue = Promise.resolve();
 const pendingVolumeUpdates = new Map();
 let volumeFlushTimer = null;
 let audioBufferSwitchPending = false;
+let audioCpuLayoutSwitchPending = false;
+let audioCpuLayoutSwitchPendingCount = 0;
 let latestAudioBufferProfile = null;
 let audioBufferDrainQueued = false;
 let closing = false;
@@ -245,8 +255,9 @@ function audioDriverArgs(target) {
   };
 }
 
-async function startEngine(target, bufferSettings = audioBufferSettings) {
+async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
   const audio = audioDriverArgs(target);
+  const cpuLayout = AUDIO_CPU_LAYOUTS[audioCpuLayoutId] || AUDIO_CPU_LAYOUTS['synth3-audio1'];
   parentPort.postMessage({ type: 'midi-output-disabled' });
   lastAudioError = '';
   parentPort.postMessage({ type: 'audio-stage', stage: `Abrindo FluidSynth nativo em ${target.label}...` });
@@ -263,13 +274,22 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
     '-m', 'alsa_seq', '-K', '24', '-r', String(SAMPLE_RATE), '-g', String(SYNTH_MASTER_GAIN), '-C', '0', '-R', '0',
     '-z', String(bufferSettings.periodSize), '-c', String(bufferSettings.periods),
     '-o', `synth.polyphony=${SYNTH_POLYPHONY}`,
-    '-o', `synth.cpu-cores=${Number.parseInt(process.env.SAMNAT_FLUIDSYNTH_CPU_CORES, 10) || 4}`,
+    '-o', `synth.cpu-cores=${process.env.SAMNAT_PICORE === '1'
+      ? cpuLayout.synthCores
+      : Number.parseInt(process.env.SAMNAT_FLUIDSYNTH_CPU_CORES, 10) || 4}`,
     '-o', 'midi.autoconnect=0',
     '-o', 'midi.alsa_seq.id=SamNatSynth',
     '-o', 'synth.reverb.active=0',
     '-o', 'synth.chorus.active=0'
   ];
+  const realtimePriority = Number.parseInt(process.env.SAMNAT_AUDIO_REALTIME_PRIORITY, 10);
+  if (Number.isInteger(realtimePriority) && realtimePriority >= 1 && realtimePriority <= 95) {
+    args.push('-o', `audio.realtime-prio=${realtimePriority}`);
+  }
   const childEnv = { ...process.env, ...audio.env };
+  childEnv.SAMNAT_CPU_LAYOUT = audioCpuLayoutId;
+  childEnv.SAMNAT_FLUIDSYNTH_CPU_MASK = cpuLayout.synthMask;
+  childEnv.SAMNAT_AUDIO_CPU_MASK = cpuLayout.audioMask;
   const meterLibrary = childEnv.SAMNAT_AUDIO_LIB_DIR && path.join(childEnv.SAMNAT_AUDIO_LIB_DIR, 'libsamnat-peak-meter.so');
   const meterEnabled = audio.driver === 'alsa' && meterLibrary && fs.existsSync(meterLibrary);
   if (meterEnabled) {
@@ -316,7 +336,7 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
     if (/(?:error|failed|unable|cannot|could not).{0,120}(?:audio|pulseaudio|alsa|jack|sdl)|(?:audio|pulseaudio|alsa|jack|sdl).{0,120}(?:error|failed|unable|cannot|could not)|no such device/i.test(text)) {
       audioDriverError = fluidsynthStderr.trim();
       lastAudioError = audioDriverError;
-      parentPort.postMessage({ type: 'audio-output-error', message: audioDriverError });
+      if (reportOutputErrors) parentPort.postMessage({ type: 'audio-output-error', message: audioDriverError });
     }
   });
   child.once('error', error => {
@@ -337,7 +357,7 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
     if (fluidsynth === child) {
       fluidsynth = null;
       parentPort.postMessage({ type: 'audio-peak', available: false });
-      if (!closing) parentPort.postMessage({ type: 'audio-output-error', message: error.message });
+      if (!closing && reportOutputErrors) parentPort.postMessage({ type: 'audio-output-error', message: error.message });
     }
   });
   try {
@@ -350,8 +370,43 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
     clearTimeout(startupTimeout);
   }
 
+  reportOutputErrors = true;
   parentPort.postMessage({ type: 'ready', backend: audio.driver, label: target.label,
     periodSize: bufferSettings.periodSize, periods: bufferSettings.periods });
+}
+
+async function startEngine(target, bufferSettings = audioBufferSettings) {
+  try {
+    await startEngineAttempt(target, bufferSettings, false);
+    return target;
+  } catch (directError) {
+    const isPiCoreOnboardPcm = process.env.SAMNAT_PICORE === '1'
+      && typeof target?.device === 'string'
+      && /^hw:/.test(target.device)
+      && /alsa|pcm|saída/i.test(directError.message);
+    if (!isPiCoreOnboardPcm) throw directError;
+
+    const directDevice = target.device;
+    const fallbackTarget = {
+      ...target,
+      device: directDevice.replace(/^hw:/, 'plughw:'),
+      label: `${target.label} · ALSA compatível`
+    };
+    await stopEngine();
+    parentPort.postMessage({
+      type: 'audio-stage',
+      stage: `Abertura direta de ${directDevice} falhou; tentando ${fallbackTarget.device}...`
+    });
+    try {
+      await startEngineAttempt(fallbackTarget, bufferSettings, false);
+      target.device = fallbackTarget.device;
+      target.label = fallbackTarget.label;
+      return target;
+    } catch (fallbackError) {
+      await stopEngine();
+      throw new Error(`Falha em ${directDevice}: ${directError.message}. Também falhou o fallback ${fallbackTarget.device}: ${fallbackError.message}`);
+    }
+  }
 }
 
 async function stopEngine() {
@@ -608,8 +663,69 @@ async function selectAudioBufferProfile(profile) {
   }
 }
 
+async function selectAudioCpuLayout(layoutId) {
+  const nextLayout = AUDIO_CPU_LAYOUTS[layoutId];
+  try {
+    if (!nextLayout) throw new Error('Perfil de afinidade de CPU inválido.');
+    if (layoutId === audioCpuLayoutId) {
+      parentPort.postMessage({ type: 'audio-cpu-layout-applied', layoutId, unchanged: true });
+      return;
+    }
+
+    const previousLayoutId = audioCpuLayoutId;
+    const target = audioDevice;
+    const assignments = [...channelPresets.entries()].map(([channel, part]) => [channel, { ...part }]);
+    audioCpuLayoutId = layoutId;
+    if (!target || !fluidsynth || fluidsynth.exitCode !== null) {
+      parentPort.postMessage({ type: 'audio-cpu-layout-applied', layoutId, deferred: true });
+      return;
+    }
+
+    parentPort.postMessage({ type: 'midi-output-disabled' });
+    await stopEngine();
+    audioDevice = null;
+    soundFonts.clear();
+    channelPresets.clear();
+    try {
+      await startEngine(target, audioBufferSettings);
+      audioDevice = target;
+      for (const [channel, part] of assignments) {
+        await loadSoundFont(channel, part.file, part.bank, part.program);
+      }
+      parentPort.postMessage({ type: 'midi-output-ready' });
+      parentPort.postMessage({ type: 'audio-cpu-layout-applied', layoutId });
+    } catch (error) {
+      const failedMessage = error.message;
+      audioCpuLayoutId = previousLayoutId;
+      audioDevice = null;
+      await stopEngine();
+      soundFonts.clear();
+      channelPresets.clear();
+      try {
+        await startEngine(target, audioBufferSettings);
+        audioDevice = target;
+        for (const [channel, part] of assignments) {
+          await loadSoundFont(channel, part.file, part.bank, part.program);
+        }
+        parentPort.postMessage({ type: 'midi-output-ready' });
+        parentPort.postMessage({ type: 'audio-cpu-layout-reverted', layoutId: previousLayoutId,
+          failedLayoutId: layoutId, message: `Falha ao aplicar o perfil de CPU: ${failedMessage}. Perfil anterior restaurado.` });
+      } catch (restoreError) {
+        lastAudioError = restoreError.message;
+        await stopEngine();
+        parentPort.postMessage({ type: 'audio-cpu-layout-reverted', layoutId: previousLayoutId,
+          failedLayoutId: layoutId, message: `Falha ao aplicar o perfil de CPU: ${failedMessage}. Falha ao restaurar: ${restoreError.message}` });
+        parentPort.postMessage({ type: 'audio-output-error', message: restoreError.message });
+      }
+    }
+  } finally {
+    audioCpuLayoutSwitchPendingCount = Math.max(0, audioCpuLayoutSwitchPendingCount - 1);
+    audioCpuLayoutSwitchPending = audioCpuLayoutSwitchPendingCount > 0;
+  }
+}
+
 async function handleMessage(message) {
-  if (message.type === 'midi-notes-batch' && audioBufferSwitchPending) return;
+  if (message.type === 'midi-notes-batch' && (audioBufferSwitchPending || audioCpuLayoutSwitchPending)) return;
   try {
     if (message.type === 'latency-monitor') {
       const control = fluidsynth?.stdio?.[4];
@@ -689,6 +805,10 @@ async function handleMessage(message) {
       audioBufferSwitchPending = false;
       audioBufferDrainQueued = false;
       parentPort.postMessage({ type: 'audio-buffer-switch-finished' });
+      return;
+    }
+    if (message.type === 'audio-cpu-layout') {
+      await selectAudioCpuLayout(message.layoutId);
       return;
     }
     if (message.type === 'load-soundfont') {
@@ -901,6 +1021,19 @@ function requestAudioBufferProfile(profile) {
   audioBufferDrainQueued = true;
   enqueueMessage({ type: 'audio-buffer-profile-drain' });
 }
+function requestAudioCpuLayout(layoutId) {
+  if (!AUDIO_CPU_LAYOUTS[layoutId]) {
+    parentPort.postMessage({ type: 'error', operation: 'audio-cpu-layout', message: 'Perfil de afinidade de CPU inválido.' });
+    return;
+  }
+  audioCpuLayoutSwitchPendingCount++;
+  audioCpuLayoutSwitchPending = true;
+  pendingNotes = [];
+  noteFlushScheduled = false;
+  activeKeyboardNotes.clear();
+  activeMidiNotes.clear();
+  enqueueMessage({ type: 'audio-cpu-layout', layoutId });
+}
 function enqueueMessage(message) {
   messageQueue = messageQueue.then(() => handleMessage(message)).catch(error => {
     parentPort.postMessage({ type: 'error', operation: message.type, channel: message.channel, requestId: message.requestId, message: error.message });
@@ -930,8 +1063,12 @@ parentPort.on('message', message => {
     requestAudioBufferProfile(message.profile);
     return;
   }
+  if (message.type === 'audio-cpu-layout') {
+    requestAudioCpuLayout(message.layoutId);
+    return;
+  }
   if (message.type === 'note-on' || message.type === 'note-off') {
-    if (audioBufferSwitchPending) return;
+    if (audioBufferSwitchPending || audioCpuLayoutSwitchPending) return;
     pendingNotes.push(message);
     if (!noteFlushScheduled) {
       noteFlushScheduled = true;

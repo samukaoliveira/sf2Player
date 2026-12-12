@@ -21,6 +21,22 @@ boot_mark() {
 	printf '[boot +%ss] %s\n' "$uptime" "$1"
 }
 boot_mark 'launcher iniciado'
+governor_count=0
+for governor in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+	[ -w "$governor" ] || continue
+	if printf '%s\n' performance >"$governor" 2>/dev/null; then
+		governor_count=$((governor_count + 1))
+	fi
+done
+if [ "$governor_count" -eq 0 ]; then
+	for governor in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+		[ -w "$governor" ] || continue
+		if printf '%s\n' performance >"$governor" 2>/dev/null; then
+			governor_count=$((governor_count + 1))
+		fi
+	done
+fi
+boot_mark "governador de CPU em desempenho aplicado a $governor_count política(s)"
 BOOT_CONFIG=${SAMNAT_DISPLAY_BOOT_CONFIG:-}
 for candidate in /mnt/mmcblk0p1/config.txt /mnt/sda1/config.txt /mnt/sdb1/config.txt; do
 	[ -n "$BOOT_CONFIG" ] && break
@@ -62,6 +78,7 @@ export ALSA_CONFIG_PATH="$APP_ROOT/share/alsa/alsa.conf"
 export SAMNAT_AUDIO_LIB_DIR="$APP_ROOT/lib/audio"
 export SAMNAT_FLUIDSYNTH_ENGINE="$APP_ROOT/bin/samnat-fluidsynth"
 export SAMNAT_FLUIDSYNTH_CPU_CORES=3
+export SAMNAT_AUDIO_REALTIME_PRIORITY=85
 export LD_LIBRARY_PATH="$APP_ROOT/lib/audio:$APP_ROOT/lib:${LD_LIBRARY_PATH:-}"
 export PATH="$APP_ROOT/bin:/usr/local/bin:/usr/bin:/bin:/sbin"
 

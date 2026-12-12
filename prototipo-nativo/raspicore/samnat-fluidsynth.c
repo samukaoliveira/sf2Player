@@ -16,6 +16,15 @@ static fluid_synth_t *synth;
 static fluid_audio_driver_t *audio;
 static fluid_midi_driver_t *midi;
 static int quit_requested;
+static unsigned core_mask_from_env(const char *name, unsigned fallback) {
+  const char *value = getenv(name);
+  if (!value || !*value) return fallback;
+  char *end = NULL;
+  unsigned long mask = strtoul(value, &end, 0);
+  if (end == value || *end || mask == 0 || mask > 0x0f) return fallback;
+  return (unsigned)mask;
+}
+
 static fluid_sfont_t *font_by_id(int id) {
   for (int i = 0; i < fluid_synth_sfcount(synth); i++) {
     fluid_sfont_t *font = fluid_synth_get_sfont(synth, i);
@@ -57,6 +66,19 @@ static int tokenize(char *line, char **argv, int limit) {
     else *out = 0;
   }
   return argc;
+}
+
+static int set_option_value(const char *name, const char *value) {
+  switch (fluid_settings_get_type(settings, name)) {
+    case FLUID_STR_TYPE:
+      return fluid_settings_setstr(settings, name, value);
+    case FLUID_INT_TYPE:
+      return fluid_settings_setint(settings, name, atoi(value));
+    case FLUID_NUM_TYPE:
+      return fluid_settings_setnum(settings, name, atof(value));
+    default:
+      return FLUID_FAILED;
+  }
 }
 
 static void handle(char *line) {
@@ -120,7 +142,7 @@ static int configure_settings(int argc, char **argv) {
   fluid_settings_setnum(settings, "synth.sample-rate", 44100.0);
   fluid_settings_setint(settings, "audio.period-size", 256);
   fluid_settings_setint(settings, "audio.periods", 4);
-  fluid_settings_setint(settings, "audio.realtime-prio", 70);
+  fluid_settings_setint(settings, "audio.realtime-prio", 85);
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "-a") && i + 1 < argc) fluid_settings_setstr(settings, "audio.driver", argv[++i]);
     else if (!strcmp(argv[i], "-m") && i + 1 < argc) fluid_settings_setstr(settings, "midi.driver", argv[++i]);
@@ -133,9 +155,7 @@ static int configure_settings(int argc, char **argv) {
       char *eq = strchr(argv[++i], '=');
       if (!eq) continue;
       *eq++ = 0;
-      if (fluid_settings_setstr(settings, argv[i], eq) == FLUID_OK) continue;
-      if (fluid_settings_setint(settings, argv[i], atoi(eq)) == FLUID_OK) continue;
-      (void)fluid_settings_setnum(settings, argv[i], atof(eq));
+      (void)set_option_value(argv[i], eq);
     }
   }
   return 1;
@@ -148,17 +168,18 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (!configure_settings(argc, argv)) return 2;
-  /* FluidSynth creates its synthesis workers while constructing the synth;
-   * make those workers inherit CPUs 0–2. The ALSA driver thread is then
-   * created on CPU 3, with real-time scheduling enabled above. */
-  set_core_mask(0x7);
+  const unsigned synth_mask = core_mask_from_env("SAMNAT_FLUIDSYNTH_CPU_MASK", 0x7);
+  const unsigned audio_mask = core_mask_from_env("SAMNAT_AUDIO_CPU_MASK", 0x8);
+  /* Threads inherit the affinity of their creator: assign the synth workers,
+   * then the ALSA render thread, before constructing each FluidSynth object. */
+  set_core_mask(synth_mask);
   synth = new_fluid_synth(settings);
   if (!synth) { fprintf(stderr, "Could not create libfluidsynth synth\n"); return 3; }
   midi = new_fluid_midi_driver(settings, fluid_synth_handle_midi_event, synth);
-  set_core_mask(0x8);
+  set_core_mask(audio_mask);
   audio = new_fluid_audio_driver(settings, synth);
   if (!audio) { fprintf(stderr, "Could not open libfluidsynth audio driver\n"); return 4; }
-  set_core_mask(0x7);
+  set_core_mask(synth_mask);
   printf("> "); fflush(stdout);
   char *line = NULL;
   size_t capacity = 0;

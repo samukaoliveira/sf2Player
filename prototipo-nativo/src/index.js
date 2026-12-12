@@ -41,6 +41,11 @@ const AUDIO_BUFFER_PROFILES = [
       periodSize, periods
     })))
 ];
+const AUDIO_CPU_LAYOUTS = [
+  { id: 'synth3-audio1', label: '3 Synth + áudio CPU 3', synthCores: 3, synthMask: '0x7', audioMask: '0x8' },
+  { id: 'synth4-shared', label: '4 Synth · áudio compartilhado', synthCores: 4, synthMask: '0xf', audioMask: '0xf' },
+  { id: 'synth2-audio2', label: '2 Synth + áudio CPUs 2–3', synthCores: 2, synthMask: '0x3', audioMask: '0xc' }
+];
 fs.mkdirSync(SF_DIR, { recursive: true });
 
 const app = new QApplication();
@@ -49,20 +54,30 @@ const screenSize = primaryScreen?.size();
 const compactScreenDetected = screenSize && screenSize.width() <= 600 && screenSize.height() <= 600;
 const COMPACT_UI = process.env.SAMNAT_DISPLAY_PROFILE === 'mpi3501' || process.env.SAMNAT_COMPACT_UI === '1' || compactScreenDetected;
 const SLOT_LIMIT = COMPACT_UI ? 4 : CHANNELS;
-let audioBufferProfileId = COMPACT_UI ? 'stable' : 'native';
+let audioBufferProfileId = process.env.SAMNAT_PICORE === '1' && COMPACT_UI
+  ? '320x3'
+  : COMPACT_UI ? 'stable' : 'native';
+let savedSettings = {};
 try {
-  const savedSettings = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+  savedSettings = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
   if (AUDIO_BUFFER_PROFILES.some(profile => profile.id === savedSettings.audioBufferProfileId)) {
     audioBufferProfileId = savedSettings.audioBufferProfileId;
   }
 } catch (_) { /* First launch uses a screen-appropriate default. */ }
+let audioCpuLayoutId = process.env.SAMNAT_PICORE === '1' ? 'synth2-audio2' : 'synth4-shared';
+if (AUDIO_CPU_LAYOUTS.some(layout => layout.id === savedSettings.audioCpuLayoutId)) {
+  audioCpuLayoutId = savedSettings.audioCpuLayoutId;
+}
 function selectedAudioBufferProfile() {
   return AUDIO_BUFFER_PROFILES.find(profile => profile.id === audioBufferProfileId) || AUDIO_BUFFER_PROFILES[COMPACT_UI ? 3 : 0];
+}
+function selectedAudioCpuLayout() {
+  return AUDIO_CPU_LAYOUTS.find(layout => layout.id === audioCpuLayoutId) || AUDIO_CPU_LAYOUTS[0];
 }
 function saveSettings() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ audioBufferProfileId }, null, 2));
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ audioBufferProfileId, audioCpuLayoutId }, null, 2));
   } catch (_) { /* Settings persistence must not interrupt playing audio. */ }
 }
 function getDisplayBootConfig() {
@@ -212,11 +227,13 @@ function setButtonIcon(widget, name, size = 18) {
   if (COMPACT_UI) widget.setMinimumSize(Math.max(widget.minimumWidth(), iconSize * 2), Math.max(widget.minimumHeight(), iconSize * 2));
 }
 let monitorCpuLabel;
+const monitorCoreLabels = [];
 let monitorRamLabel;
 let monitorVoicesLabel;
 let monitorLatencyLabel;
 let monitorVoltageLabel;
 let monitorVoltageQueryPending = false;
+let monitorCpuLayoutLabel;
 const monitorWindow = COMPACT_UI ? new QWidget(central) : new QDialog(window);
 monitorWindow.setWindowTitle('Monitores');
 monitorWindow.setInlineStyle('background: #ffffff; color: #1c1e21; border: 1px solid #d8dee8;');
@@ -255,6 +272,46 @@ function monitorValueRow(title, iconName) {
   return value;
 }
 monitorCpuLabel = monitorValueRow('CPU', 'cpu');
+monitorCpuLayoutLabel = label('', 'font-size: 11px; font-weight: 600; color: #667085;');
+monitorLayout.addWidget(monitorCpuLayoutLabel);
+function monitorCoreRow(cores) {
+  const row = new QWidget();
+  const rowLayout = new QBoxLayout(Direction.LeftToRight);
+  row.setLayout(rowLayout);
+  rowLayout.setContentsMargins(0, 0, 0, 0);
+  rowLayout.setSpacing(6);
+  for (const core of cores) {
+    const value = label(`${core.name}: --%`, 'font-size: 12px; font-weight: 700; color: #101828; padding: 4px 6px; background: #f2f4f7; border: 1px solid #e1e5eb; border-radius: 6px;');
+    value.setAlignment(AlignmentFlag.AlignCenter);
+    rowLayout.addWidget(value, 1);
+    monitorCoreLabels.push({ key: `cpu${core.cpu}`, name: core.name, widget: value });
+  }
+  monitorLayout.addWidget(row);
+}
+monitorCoreRow([{ cpu: 0, name: 'CPU 0' }, { cpu: 1, name: 'CPU 1' }]);
+monitorCoreRow([{ cpu: 2, name: 'CPU 2' }, { cpu: 3, name: 'CPU 3' }]);
+function refreshMonitorCpuLayout() {
+  const layout = selectedAudioCpuLayout();
+  const descriptions = {
+    'synth3-audio1': 'Synth CPUs 0–2 · Áudio CPU 3',
+    'synth4-shared': 'Synth CPUs 0–3 · Áudio compartilhado',
+    'synth2-audio2': 'Synth CPUs 0–1 · Áudio CPUs 2–3'
+  };
+  monitorCpuLayoutLabel.setText(`Carga total por núcleo · ${descriptions[layout.id] || descriptions['synth3-audio1']}`);
+  const synthMask = Number.parseInt(layout.synthMask, 16);
+  const audioMask = Number.parseInt(layout.audioMask, 16);
+  for (const core of monitorCoreLabels) {
+    const bit = 1 << Number(core.key.slice(3));
+    const synth = (synthMask & bit) !== 0;
+    const audio = (audioMask & bit) !== 0;
+    core.name = synth && audio ? `CPU ${core.key.slice(3)} · Synth/áudio`
+      : synth ? `Synth CPU ${core.key.slice(3)}`
+        : audio ? `Áudio CPU ${core.key.slice(3)}`
+          : `CPU ${core.key.slice(3)}`;
+    core.widget.setText(`${core.name}: --%`);
+  }
+}
+refreshMonitorCpuLayout();
 monitorRamLabel = monitorValueRow('RAM', 'ram');
 monitorVoicesLabel = monitorValueRow('Polifonia', 'polyphony');
 monitorLatencyLabel = monitorValueRow('Latência MIDI', 'latency');
@@ -271,28 +328,45 @@ function readCoreVoltage() {
 }
 function updateMonitorCpuRam() {
   try {
-    const cpuLine = fs.readFileSync('/proc/stat', 'utf8').split('\n')[0];
-    const values = cpuLine.trim().split(/\s+/).slice(1).map(Number);
-    const total = values.reduce((sum, value) => sum + value, 0);
-    const idle = (values[3] || 0) + (values[4] || 0);
-    let cpuText = 'amostrando…';
-    if (previousMonitorCpu) {
-      const totalDelta = total - previousMonitorCpu.total;
-      const idleDelta = idle - previousMonitorCpu.idle;
-      if (totalDelta > 0) cpuText = `${Math.round(Math.max(0, Math.min(100, (1 - idleDelta / totalDelta) * 100)))}%`;
+    const cpuCounters = new Map();
+    const stat = fs.readFileSync('/proc/stat', 'utf8');
+    for (const line of stat.split(/\r?\n/)) {
+      const match = line.match(/^(cpu\d*)\s+(.+)$/);
+      if (!match) continue;
+      const values = match[2].trim().split(/\s+/).slice(0, 8).map(Number);
+      if (values.length < 5 || values.some(value => !Number.isFinite(value))) continue;
+      cpuCounters.set(match[1], {
+        total: values.reduce((sum, value) => sum + value, 0),
+        idle: values[3] + values[4]
+      });
     }
-    previousMonitorCpu = { total, idle };
+    const getUsage = key => {
+      const current = cpuCounters.get(key);
+      const previous = previousMonitorCpu?.get(key);
+      if (!current || !previous) return null;
+      const totalDelta = current.total - previous.total;
+      const idleDelta = current.idle - previous.idle;
+      if (totalDelta <= 0) return null;
+      return Math.round(Math.max(0, Math.min(100, (1 - idleDelta / totalDelta) * 100)));
+    };
+    const totalUsage = getUsage('cpu');
+    monitorCpuLabel.setText(totalUsage === null ? 'amostrando…' : `${totalUsage}%`);
+    for (const core of monitorCoreLabels) {
+      const usage = getUsage(core.key);
+      core.widget.setText(`${core.name}: ${usage === null ? '…' : `${usage}%`}`);
+    }
+    previousMonitorCpu = cpuCounters;
     const memory = fs.readFileSync('/proc/meminfo', 'utf8');
     const totalKb = Number(memory.match(/^MemTotal:\s+(\d+)/m)?.[1] || 0);
     const availableKb = Number(memory.match(/^MemAvailable:\s+(\d+)/m)?.[1] || 0);
     const usedMb = Math.max(0, Math.round((totalKb - availableKb) / 1024));
     const totalMb = Math.round(totalKb / 1024);
     const percent = totalKb ? Math.round((totalKb - availableKb) * 100 / totalKb) : 0;
-    monitorCpuLabel.setText(cpuText);
     monitorRamLabel.setText(`${usedMb}/${totalMb} MiB · ${percent}%`);
     readCoreVoltage();
   } catch (_) {
     monitorCpuLabel.setText('indisponível');
+    for (const core of monitorCoreLabels) core.widget.setText(`${core.name}: indisponível`);
     monitorRamLabel.setText('indisponível');
   }
 }
@@ -304,6 +378,7 @@ function startMonitorPolling() {
   monitoringActive = true;
   previousMonitorCpu = null;
   monitorCpuLabel.setText('amostrando…');
+  for (const core of monitorCoreLabels) core.widget.setText(`${core.name}: amostrando…`);
   monitorRamLabel.setText('lendo…');
   monitorVoicesLabel.setText('lendo…');
   monitorLatencyLabel.setText(latestLatencyMs === null ? 'aguardando nota' : `${latestLatencyMs.toFixed(1)} ms`);
@@ -331,6 +406,7 @@ function stopMonitorPolling() {
   pendingNoteLatencyProbe = null;
   setLatencyMeterEnabled(false);
   monitorCpuLabel.setText('Desativado');
+  for (const core of monitorCoreLabels) core.widget.setText(`${core.name}: Desativado`);
   monitorRamLabel.setText('Desativado');
   monitorVoicesLabel.setText('Desativado');
   monitorLatencyLabel.setText('Desativado');
@@ -667,7 +743,7 @@ function navigateActiveSelectFromMidi(inputId, channel, controller, value) {
   const previous = lastMidiSelectEncoder.value;
   lastMidiSelectEncoder.value = value;
   const widget = activeMidiSelect;
-  if (!widget || !widget.isEnabled() || widget.count() < 2 || previous === value) return true;
+  if (!widget || !widget.isEnabled() || !widget.isVisible() || widget.count() < 2 || previous === value) return true;
   let steps = value - previous;
   if (steps > 64) steps -= 128;
   else if (steps < -64) steps += 128;
@@ -809,12 +885,23 @@ let sceneDialog = null;
 let sceneKeyboardDialog = null;
 let sceneNameButton = null;
 let midiActivityTimer = null;
+let midiActivityUpdateQueued = false;
+let midiActivityLit = false;
 function flashMidiActivity() {
-  midiActivityIndicator.setInlineStyle('background: #12b76a; border: 1px solid #039855; border-radius: 6px;');
-  clearTimeout(midiActivityTimer);
-  midiActivityTimer = setTimeout(() => {
-    midiActivityIndicator.setInlineStyle('background: #98a2b3; border: 1px solid #667085; border-radius: 6px;');
-  }, 180);
+  if (midiActivityUpdateQueued) return;
+  midiActivityUpdateQueued = true;
+  setImmediate(() => {
+    midiActivityUpdateQueued = false;
+    if (!midiActivityLit) {
+      midiActivityIndicator.setInlineStyle('background: #12b76a; border: 1px solid #039855; border-radius: 6px;');
+      midiActivityLit = true;
+    }
+    clearTimeout(midiActivityTimer);
+    midiActivityTimer = setTimeout(() => {
+      midiActivityLit = false;
+      midiActivityIndicator.setInlineStyle('background: #98a2b3; border: 1px solid #667085; border-radius: 6px;');
+    }, 180);
+  });
 }
 const powerDialog = COMPACT_UI ? new QWidget(central) : new QDialog(window);
 powerDialog.setWindowTitle('Energia');
@@ -951,6 +1038,7 @@ const audioWorkerEnv = { ...process.env };
 delete audioWorkerEnv.NODE_OPTIONS;
 audioWorkerEnv.SAMNAT_AUDIO_PERIOD_SIZE = String(selectedAudioBufferProfile().periodSize);
 audioWorkerEnv.SAMNAT_AUDIO_PERIODS = String(selectedAudioBufferProfile().periods);
+audioWorkerEnv.SAMNAT_CPU_LAYOUT = audioCpuLayoutId;
 const worker = new Worker(path.join(__dirname, 'audio-worker.cjs'), {
   execArgv: [],
   env: audioWorkerEnv
@@ -1008,7 +1096,7 @@ let refreshingAudioDevices = false;
 // LinuxFB has no window manager; use an in-window panel on the compact
 // appliance so a hidden modal window cannot block the rest of the interface.
 const audioDialog = COMPACT_UI ? new QWidget(central) : new QDialog(window);
-audioDialog.setWindowTitle('Buffer e áudio');
+audioDialog.setWindowTitle('Buffer, CPU e áudio');
 if (COMPACT_UI) {
   audioDialog.setInlineStyle('background: #ffffff; color: #1c1e21; border: 1px solid #d8dee8; border-radius: 8px;');
   audioDialog.hide();
@@ -1050,7 +1138,7 @@ const refreshAudioButton = button('Atualizar', refreshAudioDevices);
 setButtonIcon(refreshAudioButton, 'refresh', 16);
 if (COMPACT_UI) {
   refreshAudioButton.setText('');
-  refreshAudioButton.setMinimumHeight(70);
+  refreshAudioButton.setMinimumHeight(51);
 }
 audioDeviceLineLayout.addWidget(refreshAudioButton);
 audioDialogContentLayout.addWidget(audioDeviceLine);
@@ -1072,7 +1160,26 @@ if (COMPACT_UI) {
   audioBufferList.setInlineStyle('font-size: 15px;');
   audioBufferList.setMaximumWidth(300);
 }
+const audioCpuLayoutLine = new QWidget();
+const audioCpuLayoutLineLayout = new QBoxLayout(Direction.LeftToRight);
+audioCpuLayoutLine.setLayout(audioCpuLayoutLineLayout);
+audioCpuLayoutLineLayout.setContentsMargins(0, 0, 0, 0);
+audioCpuLayoutLineLayout.setSpacing(COMPACT_UI ? 4 : 8);
+audioCpuLayoutLineLayout.addWidget(label('CPU', 'font-size: 12px; font-weight: 700; color: #475467;'));
+const audioCpuLayoutList = createMidiNavigableSelect();
+audioCpuLayoutList.setToolTip('Perfil de afinidade. O perfil 2+2 permite que a única thread de áudio rode em CPU 2 ou 3.');
+audioCpuLayoutList.setMinimumHeight(COMPACT_UI ? 51 : 38);
+AUDIO_CPU_LAYOUTS.forEach(layout => audioCpuLayoutList.addItem(undefined, layout.label));
+audioCpuLayoutList.setCurrentIndex(Math.max(0, AUDIO_CPU_LAYOUTS.findIndex(layout => layout.id === audioCpuLayoutId)));
+audioCpuLayoutLineLayout.addWidget(audioCpuLayoutList, 1);
+audioCpuLayoutLine.setVisible(process.env.SAMNAT_PICORE === '1');
+audioDialogContentLayout.addWidget(audioCpuLayoutLine);
+if (COMPACT_UI) {
+  audioCpuLayoutList.setInlineStyle('font-size: 15px;');
+  audioCpuLayoutList.setMaximumWidth(300);
+}
 let audioBufferApplyTimer = null;
+let audioCpuLayoutApplyTimer = null;
 audioBufferList.addEventListener('currentIndexChanged', index => {
   const profile = AUDIO_BUFFER_PROFILES[index];
   if (!profile || profile.id === audioBufferProfileId) return;
@@ -1085,6 +1192,18 @@ audioBufferList.addEventListener('currentIndexChanged', index => {
     setAudioTestStatus(`Aplicando buffer ${profile.label}; notas recebidas durante a troca serão descartadas.`);
   }, 850);
 });
+audioCpuLayoutList.addEventListener('currentIndexChanged', index => {
+  const layout = AUDIO_CPU_LAYOUTS[index];
+  if (!layout || layout.id === audioCpuLayoutId) return;
+  audioCpuLayoutId = layout.id;
+  clearTimeout(audioCpuLayoutApplyTimer);
+  setAudioTestStatus(`Perfil ${layout.label} selecionado; aguardando você parar de girar o DATA...`);
+  audioCpuLayoutApplyTimer = setTimeout(() => {
+    audioCpuLayoutApplyTimer = null;
+    worker.postMessage({ type: 'audio-cpu-layout', layoutId: layout.id });
+    setAudioTestStatus(`Aplicando ${layout.label}; o FluidSynth será reiniciado e os timbres recarregados.`);
+  }, 850);
+});
 const testAudioButton = button('Teste direto de som · 440 Hz', () => {
   const output = audioDevices[audioDeviceList.currentIndex()];
   if (!output) return;
@@ -1094,7 +1213,7 @@ const testAudioButton = button('Teste direto de som · 440 Hz', () => {
 setButtonIcon(testAudioButton, 'audio');
 if (COMPACT_UI) {
   testAudioButton.setText('Testar áudio · 440 Hz');
-  testAudioButton.setFixedHeight(58);
+  testAudioButton.setFixedHeight(48);
 }
 audioDialogContentLayout.addWidget(testAudioButton);
 const audioShortcuts = label('Atalhos: volume F11/F12 · brilho F5 (−)/F6 (+) · teclas Fn', 'font-size: 12px; color: #65676b;');
@@ -1115,7 +1234,7 @@ const closeAudioDialogButton = button('Fechar', () => {
     closeCompactPanel(audioDialog);
   } else audioDialog.reject();
 });
-if (COMPACT_UI) closeAudioDialogButton.setMinimumHeight(70);
+if (COMPACT_UI) closeAudioDialogButton.setMinimumHeight(44);
 setButtonIcon(closeAudioDialogButton, 'close', 16);
 audioDialogActionsLayout.addStretch(1);
 audioDialogActionsLayout.addWidget(closeAudioDialogButton);
@@ -1219,11 +1338,15 @@ settingsMenuItem('Calibração', 'calibration', 'Calibrar o touchscreen', () => 
   closeSettingsMenu();
   setTimeout(startTouchCalibration, 180);
 });
-settingsMenuItem('Audio Buffer', 'audio', 'Selecionar saída e configurar o buffer do FluidSynth', () => {
+settingsMenuItem('Audio Buffer', 'audio', 'Selecionar saída, buffer e distribuição de CPU do FluidSynth', () => {
   closeSettingsMenu();
   setTimeout(openAudioTestDialog, 100);
 });
-settingsMenuItem('Monitores', 'monitor', 'CPU, RAM, polifonia, latência e tensão', () => {
+settingsMenuItem('Diagnóstico ALSA', 'audio', 'Ver taxa, formato, período, buffer e atraso dos PCM de reprodução', () => {
+  closeSettingsMenu();
+  setTimeout(openAlsaDiagnosticsDialog, 100);
+});
+settingsMenuItem('Monitores', 'monitor', 'Carga total por núcleo (Synth CPU 0–2 e áudio CPU 3), RAM, polifonia, latência e tensão', () => {
   closeSettingsMenu();
   setTimeout(openMonitorWindow, 100);
 });
@@ -1615,9 +1738,12 @@ function detectAudioDevices() {
     const pattern = /^card\s+(\d+):\s+[^[]+\[([^\]]+)\],\s+device\s+(\d+):\s+[^[]+\[([^\]]+)\]/gm;
     for (const match of alsa.stdout.matchAll(pattern)) {
       const [, card, cardName, device, deviceName] = match;
+      const directPiCorePcm = process.env.SAMNAT_PICORE === '1' && /bcm2835/i.test(`${cardName} ${deviceName}`);
       devices.push({
         label: `ALSA · ${cardName} · ${deviceName} (${card},${device})`,
-        device: `plughw:${card},${device}`,
+        // piCore sends native 44.1 kHz S16_LE stereo directly to the
+        // bcm2835 PCM. Keep plug conversion for other devices such as USB DACs.
+        device: `${directPiCorePcm ? 'hw' : 'plughw'}:${card},${device}`,
         env: {}
       });
     }
@@ -1665,6 +1791,172 @@ function refreshAudioDevices() {
     status.setText(audioStartupStage);
     audioDialogStatus.setText(audioStartupStage);
   }
+}
+
+function readAlsaDiagnosticSnapshot() {
+  let cards = '';
+  try { cards = fs.readFileSync('/proc/asound/cards', 'utf8').trim(); }
+  catch (error) { cards = `Não foi possível ler /proc/asound/cards: ${error.message}`; }
+
+  const parseFields = contents => {
+    const fields = {};
+    for (const line of contents.split(/\r?\n/)) {
+      const match = line.match(/^\s*([^:]+):\s*(.*?)\s*$/);
+      if (match) fields[match[1].trim()] = match[2];
+    }
+    return fields;
+  };
+  const streams = [];
+  try {
+    const rootEntries = fs.readdirSync('/proc/asound');
+    const cardDirs = rootEntries.filter(name => /^card\d+$/.test(name)).sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+    for (const cardDir of cardDirs) {
+      const cardPath = path.join('/proc/asound', cardDir);
+      const pcmDirs = fs.readdirSync(cardPath).filter(name => /^pcm\d+p$/.test(name)).sort();
+      for (const pcmDir of pcmDirs) {
+        const pcmPath = path.join(cardPath, pcmDir);
+        let substreams = [];
+        try { substreams = fs.readdirSync(pcmPath).filter(name => /^sub\d+$/.test(name)).sort(); }
+        catch (_) { /* A PCM can disappear while devices are being refreshed. */ }
+        for (const substream of substreams) {
+          const subPath = path.join(pcmPath, substream);
+          let hwText = '';
+          let statusText = '';
+          try { hwText = fs.readFileSync(path.join(subPath, 'hw_params'), 'utf8').trim(); } catch (_) { /* Device may close during the snapshot. */ }
+          try { statusText = fs.readFileSync(path.join(subPath, 'status'), 'utf8').trim(); } catch (_) { /* Device may close during the snapshot. */ }
+          streams.push({
+            path: path.join('/proc/asound', cardDir, pcmDir, substream),
+            hwText,
+            hw: parseFields(hwText),
+            status: parseFields(statusText),
+            statusText
+          });
+        }
+      }
+    }
+  } catch (error) {
+    streams.push({ error: `Não foi possível enumerar /proc/asound: ${error.message}` });
+  }
+
+  const output = audioDevices[audioDeviceList.currentIndex()];
+  const profile = selectedAudioBufferProfile();
+  const formatMilliseconds = (frames, rate) => {
+    const frameCount = Number.parseInt(frames, 10);
+    const sampleRate = Number.parseInt(rate, 10);
+    return Number.isFinite(frameCount) && Number.isFinite(sampleRate) && sampleRate > 0
+      ? `${(frameCount * 1000 / sampleRate).toFixed(2)} ms`
+      : 'indisponível';
+  };
+  const lines = [
+    `Captura: ${new Date().toLocaleString()}`,
+    `Saída selecionada: ${output?.label || 'nenhuma'}`,
+    `Estado do motor: ${audioReady ? 'pronto' : audioStartupStage}`,
+    `Buffer solicitado ao FluidSynth: ${profile.periodSize} frames × ${profile.periods} períodos; taxa solicitada: 44100 Hz`,
+    '',
+    'Placas ALSA (/proc/asound/cards):',
+    cards || '(nenhuma placa listada)',
+    '',
+    'PCM de reprodução:'
+  ];
+
+  if (!streams.length) lines.push('(nenhum substream PCM de reprodução encontrado)');
+  for (const stream of streams) {
+    if (stream.error) {
+      lines.push(stream.error);
+      continue;
+    }
+    const { hw, status } = stream;
+    const rate = hw.rate?.match(/^\s*(\d+)/)?.[1] || '';
+    const delay = status.delay?.match(/^\s*(-?\d+)/)?.[1] || '';
+    const hwClosed = !stream.hwText || /^closed$/i.test(stream.hwText);
+    lines.push('', `${stream.path}${status.state ? ` · ${status.state}` : ''}`);
+    lines.push(`  rate: ${rate ? `${rate} Hz` : 'indisponível'}`);
+    lines.push(`  format: ${hw.format || (hwClosed ? 'fechado (sem hw_params)' : 'indisponível')}`);
+    lines.push(`  period_size: ${hw.period_size ? `${hw.period_size} frames (${formatMilliseconds(hw.period_size, rate)})` : 'indisponível'}`);
+    lines.push(`  buffer_size: ${hw.buffer_size ? `${hw.buffer_size} frames (${formatMilliseconds(hw.buffer_size, rate)})` : 'indisponível'}`);
+    lines.push(`  delay: ${delay ? `${delay} frames (${formatMilliseconds(delay, rate)})` : 'indisponível'}`);
+    if (hwClosed && stream.statusText) lines.push(`  status: ${stream.statusText.replace(/\r?\n/g, '; ')}`);
+  }
+
+  lines.push('', 'Para medir o delay, mantenha uma nota MIDI ou áudio tocando e toque em Atualizar.');
+  return lines.join('\n');
+}
+
+let alsaDiagnosticText = '';
+let alsaDiagnosticNotice = '';
+const alsaDiagnosticsDialog = COMPACT_UI ? new QWidget(central) : new QDialog(window);
+alsaDiagnosticsDialog.setWindowTitle('Diagnóstico ALSA');
+if (COMPACT_UI) {
+  alsaDiagnosticsDialog.setInlineStyle('background: #ffffff; color: #1c1e21; border: 1px solid #d8dee8; border-radius: 8px;');
+  alsaDiagnosticsDialog.hide();
+  alsaDiagnosticsDialog.resize(470, 300);
+  alsaDiagnosticsDialog.setMaximumSize(480, 310);
+}
+alsaDiagnosticsDialog.setMinimumWidth(COMPACT_UI ? 440 : 620);
+const alsaDiagnosticsLayout = new QBoxLayout(Direction.TopToBottom);
+alsaDiagnosticsLayout.setContentsMargins(COMPACT_UI ? 5 : 18, COMPACT_UI ? 5 : 16, COMPACT_UI ? 5 : 18, COMPACT_UI ? 5 : 16);
+alsaDiagnosticsLayout.setSpacing(COMPACT_UI ? 4 : 10);
+alsaDiagnosticsDialog.setLayout(alsaDiagnosticsLayout);
+const alsaDiagnosticsHelp = label('Parâmetros reais do ALSA. Compare o buffer solicitado com period_size e buffer_size informados pelo dispositivo.', 'font-size: 12px; color: #475467;');
+alsaDiagnosticsHelp.setWordWrap(true);
+alsaDiagnosticsLayout.addWidget(alsaDiagnosticsHelp);
+const alsaDiagnosticsScroll = new QScrollArea();
+const alsaDiagnosticsContent = new QWidget();
+const alsaDiagnosticsContentLayout = new QBoxLayout(Direction.TopToBottom);
+alsaDiagnosticsContent.setLayout(alsaDiagnosticsContentLayout);
+alsaDiagnosticsContentLayout.setContentsMargins(4, 4, 4, 4);
+const alsaDiagnosticsReport = label('Toque em Atualizar para ler /proc/asound.', 'font-family: monospace; font-size: 11px; color: #1c1e21;');
+alsaDiagnosticsReport.setWordWrap(true);
+alsaDiagnosticsContentLayout.addWidget(alsaDiagnosticsReport);
+alsaDiagnosticsScroll.setWidget(alsaDiagnosticsContent);
+alsaDiagnosticsScroll.setWidgetResizable(true);
+alsaDiagnosticsScroll.setMinimumHeight(COMPACT_UI ? 120 : 290);
+alsaDiagnosticsScroll.setInlineStyle('border: 1px solid #e1e5eb; background: #ffffff;');
+alsaDiagnosticsLayout.addWidget(alsaDiagnosticsScroll, 1);
+function renderAlsaDiagnosticReport() {
+  alsaDiagnosticsReport.setText(`${alsaDiagnosticText}${alsaDiagnosticNotice ? `\n\n${alsaDiagnosticNotice}` : ''}`);
+}
+function refreshAlsaDiagnostics() {
+  alsaDiagnosticNotice = '';
+  alsaDiagnosticText = readAlsaDiagnosticSnapshot();
+  renderAlsaDiagnosticReport();
+}
+function saveAlsaDiagnosticSnapshot(automatic = false) {
+  if (!alsaDiagnosticText) refreshAlsaDiagnostics();
+  try {
+    const logDir = path.join(DATA_DIR, 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const filename = path.join(logDir, `alsa-diagnostics-${stamp}.txt`);
+    fs.writeFileSync(filename, `${alsaDiagnosticText}\n`, 'utf8');
+    alsaDiagnosticNotice = `${automatic ? 'Captura automática salva em' : 'Registro salvo em'}: ${filename}`;
+  } catch (error) {
+    alsaDiagnosticNotice = `Falha ao salvar o registro: ${error.message}`;
+  }
+  renderAlsaDiagnosticReport();
+}
+const alsaDiagnosticsActions = new QWidget();
+const alsaDiagnosticsActionsLayout = new QBoxLayout(Direction.LeftToRight);
+alsaDiagnosticsActions.setLayout(alsaDiagnosticsActionsLayout);
+alsaDiagnosticsActionsLayout.setContentsMargins(0, 0, 0, 0);
+alsaDiagnosticsActionsLayout.setSpacing(COMPACT_UI ? 4 : 8);
+const alsaDiagnosticsRefresh = button('Atualizar', refreshAlsaDiagnostics);
+setButtonIcon(alsaDiagnosticsRefresh, 'refresh', 16);
+const alsaDiagnosticsSave = button('Salvar registro', () => saveAlsaDiagnosticSnapshot());
+const alsaDiagnosticsClose = button('Fechar', () => {
+  if (COMPACT_UI) closeCompactPanel(alsaDiagnosticsDialog);
+  else alsaDiagnosticsDialog.reject();
+});
+alsaDiagnosticsActionsLayout.addWidget(alsaDiagnosticsRefresh, 1);
+alsaDiagnosticsActionsLayout.addWidget(alsaDiagnosticsSave, 1);
+alsaDiagnosticsActionsLayout.addWidget(alsaDiagnosticsClose, 1);
+alsaDiagnosticsLayout.addWidget(alsaDiagnosticsActions);
+if (!COMPACT_UI) keepDialogUntilFinished(alsaDiagnosticsDialog);
+function openAlsaDiagnosticsDialog() {
+  refreshAlsaDiagnostics();
+  saveAlsaDiagnosticSnapshot(true);
+  if (COMPACT_UI) showCompactPanel(alsaDiagnosticsDialog);
+  else showDialog(alsaDiagnosticsDialog);
 }
 
 function adjustSystemVolume(action) {
@@ -2293,10 +2585,30 @@ const blackKeys = [];
 const pianoKeyWidgets = new Map();
 const pianoKeyStyles = new Map();
 const activePianoNoteSources = new Map();
+const pendingPianoVisualNotes = new Set();
+let pianoVisualUpdateQueued = false;
 function updatePianoKeyHighlight(note, active) {
   const widget = pianoKeyWidgets.get(note);
   const styles = pianoKeyStyles.get(note);
   if (widget && styles) widget.setInlineStyle(active ? styles.active : styles.idle, false);
+}
+function schedulePianoKeyHighlight(note) {
+  if (!keyboard.isVisible()) return;
+  pendingPianoVisualNotes.add(note);
+  if (pianoVisualUpdateQueued) return;
+  pianoVisualUpdateQueued = true;
+  setImmediate(() => {
+    pianoVisualUpdateQueued = false;
+    for (const pendingNote of pendingPianoVisualNotes) {
+      updatePianoKeyHighlight(pendingNote, Boolean(activePianoNoteSources.get(pendingNote)?.size));
+    }
+    pendingPianoVisualNotes.clear();
+  });
+}
+function refreshPianoKeyHighlights() {
+  for (const note of pianoKeyWidgets.keys()) {
+    updatePianoKeyHighlight(note, Boolean(activePianoNoteSources.get(note)?.size));
+  }
 }
 function setPianoNoteActive(note, source, active) {
   if (!pianoKeyStyles.has(note)) return;
@@ -2313,7 +2625,7 @@ function setPianoNoteActive(note, source, active) {
     if (!sources.size) activePianoNoteSources.delete(note);
   }
   const isActive = Boolean(activePianoNoteSources.get(note)?.size);
-  if (wasActive !== isActive) updatePianoKeyHighlight(note, isActive);
+  if (wasActive !== isActive) schedulePianoKeyHighlight(note);
 }
 function clearPianoVisualNotes(sourcePrefix = '') {
   for (const [note, sources] of activePianoNoteSources) {
@@ -2322,7 +2634,7 @@ function clearPianoVisualNotes(sourcePrefix = '') {
     }
     if (!sources.size) {
       activePianoNoteSources.delete(note);
-      updatePianoKeyHighlight(note, false);
+      schedulePianoKeyHighlight(note);
     }
   }
 }
@@ -2341,16 +2653,16 @@ function createPianoKey(note, isBlack) {
   pianoKeyWidgets.set(note, key);
   pianoKeyStyles.set(note, { idle: idleStyle, active: activeStyle });
   key.addEventListener('pressed', () => {
-    setPianoNoteActive(note, 'virtual-keyboard', true);
     const channels = slots.filter(slot => slot.loaded && slot.volume > 0).map(slot => slot.channel);
     activeKeyboardNoteRoutes.set(note, channels);
     if (!sendDirectNotes(channels, true, note, 100)) worker.postMessage({ type: 'note-on', source: 'keyboard', note, velocity: 100 });
+    setPianoNoteActive(note, 'virtual-keyboard', true);
   });
   key.addEventListener('released', () => {
-    setPianoNoteActive(note, 'virtual-keyboard', false);
     const channels = activeKeyboardNoteRoutes.get(note) || [];
     activeKeyboardNoteRoutes.delete(note);
     if (!sendDirectNotes(channels, false, note)) worker.postMessage({ type: 'note-off', source: 'keyboard', note });
+    setPianoNoteActive(note, 'virtual-keyboard', false);
   });
   return key;
 }
@@ -2822,7 +3134,6 @@ function handleMidiMessage(inputId, bytes) {
   const channels = targetSlots.filter(slot => slot.loaded && slot.volume > 0).map(slot => slot.channel);
   const visualSource = `midi:${inputId}:${midiChannel}`;
   if (command === 0x90 && value > 0) {
-    if (targetSlots.length) setPianoNoteActive(note, visualSource, true);
     const latencyProbe = monitoringActive && latencyMeterAvailable && !pendingNoteLatencyProbe
       ? { id: String(++noteLatencyProbeId), startedAtNs: process.hrtime.bigint().toString() }
       : undefined;
@@ -2839,12 +3150,13 @@ function handleMidiMessage(inputId, bytes) {
     } else {
       worker.postMessage({ type: 'note-on', source: 'midi', route: 'slots', inputId, channel, channels, note, velocity: value, latencyProbe });
     }
+    if (targetSlots.length) setPianoNoteActive(note, visualSource, true);
   } else if (command === 0x80 || (command === 0x90 && value === 0)) {
-    setPianoNoteActive(note, visualSource, false);
     const routeKey = `${inputId}\u0000${midiChannel}\u0000${note}`;
     const noteChannels = activeMidiNoteRoutes.get(routeKey) || channels;
     activeMidiNoteRoutes.delete(routeKey);
     if (!sendDirectNotes(noteChannels, false, note)) worker.postMessage({ type: 'note-off', source: 'midi', inputId, channel, note });
+    setPianoNoteActive(note, visualSource, false);
   } else if (command === 0xb0) {
     const learningSlot = midiLearnChannel === null ? null : slots[midiLearnChannel];
     if (bytes[1] === 64) {
@@ -3481,6 +3793,7 @@ function installCompactUi() {
     virtualKeyboardVisible = !virtualKeyboardVisible;
     scroll.setVisible(!virtualKeyboardVisible);
     keyboard.setVisible(virtualKeyboardVisible);
+    if (virtualKeyboardVisible) refreshPianoKeyHighlights();
     keyboardButton.setToolTip(virtualKeyboardVisible ? 'Mostrar partes' : 'Mostrar teclado virtual');
   });
   const octaveKeyboardIcon = path.join(ICON_DIR, 'octave-keyboard.svg');
@@ -3602,6 +3915,26 @@ worker.on('message', message => {
       : selected.periodSize === message.periodSize && selected.periods === message.periods
         ? `Buffer ${summary} aplicado; FluidSynth e os timbres estão prontos.`
         : `Buffer ${summary} aplicado; preparando a seleção mais recente...`);
+  }
+  if (message.type === 'audio-cpu-layout-applied') {
+    const layout = AUDIO_CPU_LAYOUTS.find(item => item.id === message.layoutId);
+    if (message.layoutId === audioCpuLayoutId) saveSettings();
+    refreshMonitorCpuLayout();
+    setAudioTestStatus(message.deferred
+      ? `Perfil ${layout?.label || message.layoutId} salvo; será usado quando uma saída de áudio abrir.`
+      : message.unchanged
+        ? `Perfil de CPU ${layout?.label || message.layoutId} já está aplicado.`
+        : `Perfil ${layout?.label || message.layoutId} aplicado; FluidSynth e timbres prontos.`);
+    return;
+  }
+  if (message.type === 'audio-cpu-layout-reverted') {
+    if (audioCpuLayoutId === message.failedLayoutId) {
+      audioCpuLayoutId = message.layoutId;
+      audioCpuLayoutList.setCurrentIndex(Math.max(0, AUDIO_CPU_LAYOUTS.findIndex(item => item.id === audioCpuLayoutId)));
+      refreshMonitorCpuLayout();
+    }
+    setAudioTestStatus(message.message);
+    return;
   }
   if (message.type === 'audio-test-paused' && pendingAudioTest?.requestId === message.requestId) {
     pendingAudioTest.wasRunning = Boolean(message.wasRunning);

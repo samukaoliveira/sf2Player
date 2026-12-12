@@ -263,7 +263,7 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
     '-m', 'alsa_seq', '-K', '24', '-r', String(SAMPLE_RATE), '-g', String(SYNTH_MASTER_GAIN), '-C', '0', '-R', '0',
     '-z', String(bufferSettings.periodSize), '-c', String(bufferSettings.periods),
     '-o', `synth.polyphony=${SYNTH_POLYPHONY}`,
-    '-o', 'synth.cpu-cores=4',
+    '-o', `synth.cpu-cores=${Number.parseInt(process.env.SAMNAT_FLUIDSYNTH_CPU_CORES, 10) || 4}`,
     '-o', 'midi.autoconnect=0',
     '-o', 'midi.alsa_seq.id=SamNatSynth',
     '-o', 'synth.reverb.active=0',
@@ -285,7 +285,7 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
   if (childEnv.SAMNAT_AUDIO_LIB_DIR) {
     childEnv.LD_LIBRARY_PATH = [childEnv.SAMNAT_AUDIO_LIB_DIR, childEnv.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter);
   }
-  const child = spawn('fluidsynth', args, {
+  const child = spawn(process.env.SAMNAT_FLUIDSYNTH_ENGINE || 'fluidsynth', args, {
     stdio: meterEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
     env: childEnv
   });
@@ -718,8 +718,13 @@ async function handleMessage(message) {
           const isLayered = noteMessage.source === 'keyboard' || (noteMessage.source === 'midi' && noteMessage.route === 'all');
           const selected = Array.isArray(noteMessage.channels)
             ? [...new Set(noteMessage.channels.filter(channel => Number.isInteger(channel) && channel >= 0 && channel < CHANNELS))] : null;
-          const channels = selected || (isLayered ? channelsFor() : channelsFor(noteMessage.channel));
-          if (!selected && !isLayered && Number.isInteger(noteMessage.channel) && noteMessage.channel >= 0 && noteMessage.channel < CHANNELS && !channelPresets.has(noteMessage.channel)) channels.push(noteMessage.channel);
+          const routedChannels = selected || (isLayered ? channelsFor() : channelsFor(noteMessage.channel));
+          // A slot at zero volume is dormant: don't start voices for incoming
+          // notes. File-MIDI channels live above the slot range and are not
+          // governed by the live slot volume controls.
+          const channels = routedChannels.filter(channel =>
+            channel >= CHANNELS || (channelVolumes.get(channel) ?? 85) > 0);
+          if (!selected && !isLayered && Number.isInteger(noteMessage.channel) && noteMessage.channel >= 0 && noteMessage.channel < CHANNELS && !channelPresets.has(noteMessage.channel) && (channelVolumes.get(noteMessage.channel) ?? 85) > 0) channels.push(noteMessage.channel);
           channels.forEach(channel => commands.push(`noteon ${channel} ${noteMessage.note} ${noteMessage.velocity || 100}`));
           if (noteMessage.source === 'keyboard') activeKeyboardNotes.set(noteMessage.note, channels);
           if (noteMessage.source === 'midi') activeMidiNotes.set(midiKey, channels);

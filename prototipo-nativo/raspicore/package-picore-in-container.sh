@@ -7,6 +7,9 @@ APP="$ROOTFS/opt/samnat-synth"
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 mkdir -p "$APP/bin" "$APP/lib/audio" "$APP/share/alsa" "$APP/share/fonts/truetype/dejavu"
+gcc -std=c11 -O3 -mcpu=cortex-a53 -Wall -Wextra -pthread \
+	"$SCRIPT_DIR/samnat-fluidsynth.c" -o "$APP/bin/samnat-fluidsynth" \
+	$(pkg-config --cflags --libs fluidsynth)
 gcc -std=c11 -O2 -Wall -Wextra -fPIC -shared -pthread \
   "$SCRIPT_DIR/samnat-peak-meter.c" -o "$APP/lib/audio/libsamnat-peak-meter.so" -ldl
 cp -a "$APPDIR/." "$APP/"
@@ -32,7 +35,7 @@ copy_runtime_dependencies() {
 	done
 }
 
-for binary in "$APP/bin/fluidsynth" "$APP/bin/aplay" "$APP/bin/amixer" "$APP/bin/aseqdump" \
+for binary in "$APP/bin/fluidsynth" "$APP/bin/samnat-fluidsynth" "$APP/bin/aplay" "$APP/bin/amixer" "$APP/bin/aseqdump" \
 	"$APP/qode" "$APP/dist/node_modules/@nodegui/nodegui/build/Release/nodegui_core.node" \
 	"$APP/dist/node_modules/midi/build/Release/midi.node" \
 	"$APP/dist/node_modules/@nodegui/nodegui/miniqt/6.4.1/gcc_arm64/plugins/platforms/libqlinuxfb.so"; do

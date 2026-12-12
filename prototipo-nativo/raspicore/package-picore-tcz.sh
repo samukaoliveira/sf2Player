@@ -43,7 +43,7 @@ if ! "${DOCKER_CMD[@]}" container inspect "$BUILDER_NAME" >/dev/null 2>&1; then
 	echo "Inicializando o container e as dependências ARM64 sem recompilar o AppDir existente..."
 	DOCKER_COMMAND="$DOCKER_COMMAND" SAMNAT_SKIP_APPDIR_BUILD=1 "$PROJECT_ROOT/raspberry/build-appdir-rpi3.sh"
 fi
-if ! "${DOCKER_CMD[@]}" exec "$BUILDER_NAME" test -f /cache/.samnat-arm64-build-deps-v2-ready; then
+if ! "${DOCKER_CMD[@]}" exec "$BUILDER_NAME" test -f /cache/.samnat-arm64-build-deps-v3-ready; then
 	echo "Instalando ferramentas de runtime ARM64 que faltam para a extensão piCore..."
 	DOCKER_COMMAND="$DOCKER_COMMAND" SAMNAT_SKIP_APPDIR_BUILD=1 "$PROJECT_ROOT/raspberry/build-appdir-rpi3.sh"
 fi
@@ -110,6 +110,11 @@ AUTOSTART="$TCE_DIR/samnat-synth-data/autostart"
 [ -f "$AUTOSTART" ] || exit 0
 LOG="$TCE_DIR/samnat-synth-data/logs/startup.log"
 mkdir -p "$(dirname "$LOG")"
+boot_mark() {
+	read -r uptime _ </proc/uptime
+	printf '[boot +%ss] %s\n' "$uptime" "$1" >>"$LOG"
+}
+boot_mark 'extensão SamNat iniciando'
 (
 	# Graphics and touchscreen extensions are ordered before this extension.
 	for entry in /sys/class/graphics/fb*; do
@@ -122,13 +127,13 @@ mkdir -p "$(dirname "$LOG")"
 				break ;;
 		esac
 	done
-	sleep 8
-	printf '\nSamNat: iniciando launcher\n' >>"$LOG"
+	boot_mark 'splash inicial concluído; preparando launcher'
+	boot_mark 'extensão carregada; iniciando launcher (sem espera fixa)'
 	if /usr/local/bin/samnat-picore-launch >>"$LOG" 2>&1; then
-		printf 'SamNat: launcher encerrou com código 0\n' >>"$LOG"
+		boot_mark 'launcher encerrou com código 0'
 	else
 		code=$?
-		printf 'SamNat: launcher encerrou com código %s\n' "$code" >>"$LOG"
+		boot_mark "launcher encerrou com código $code"
 	fi
 	chvt 1 2>/dev/null || true
 ) </dev/null >/dev/null 2>&1 &

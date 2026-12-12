@@ -14,6 +14,35 @@ if [ -z "$TCE_DIR" ] || [ ! -d "$TCE_DIR" ]; then
 fi
 
 DATA_ROOT="$TCE_DIR/samnat-synth-data"
+LOG="$DATA_ROOT/logs/startup.log"
+mkdir -p "$(dirname "$LOG")"
+boot_mark() {
+	read -r uptime _ </proc/uptime
+	printf '[boot +%ss] %s\n' "$uptime" "$1"
+}
+boot_mark 'launcher iniciado'
+BOOT_CONFIG=${SAMNAT_DISPLAY_BOOT_CONFIG:-}
+for candidate in /mnt/mmcblk0p1/config.txt /mnt/sda1/config.txt /mnt/sdb1/config.txt; do
+	[ -n "$BOOT_CONFIG" ] && break
+	[ -f "$candidate" ] && BOOT_CONFIG=$candidate
+done
+export SAMNAT_DISPLAY_BOOT_CONFIG="$BOOT_CONFIG"
+export SAMNAT_DISPLAY_ROTATION_PENDING_FILE="$DATA_ROOT/display-rotation-pending"
+export SAMNAT_DISPLAY_ROTATION_BACKUP_FILE="$DATA_ROOT/display-config-before-270.txt"
+if [ -n "$BOOT_CONFIG" ] && [ -f "$SAMNAT_DISPLAY_ROTATION_PENDING_FILE" ] && [ -f "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE" ]; then
+	# The UI offers a 10-second confirmation. This longer watchdog restores 90°
+	# if the app or framebuffer cannot start, so a bad test cannot strand the panel.
+	(
+		sleep 120
+		[ -f "$SAMNAT_DISPLAY_ROTATION_PENDING_FILE" ] || exit 0
+		[ -f "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE" ] || exit 0
+		mount -o remount,rw "$(dirname "$BOOT_CONFIG")" || exit 1
+		cp "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE" "$BOOT_CONFIG"
+		sync
+		rm -f "$SAMNAT_DISPLAY_ROTATION_PENDING_FILE" "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE"
+		/sbin/reboot
+	) </dev/null >/dev/null 2>&1 &
+fi
 export SAMNAT_TOUCH_CALIBRATION_FILE="$DATA_ROOT/touch-calibration"
 export SAMNAT_TOUCH_LOG_DIR="$DATA_ROOT/logs"
 export SAMNAT_TOUCH_START_MARKER="$DATA_ROOT/calibrate-touch-on-boot"
@@ -31,6 +60,8 @@ export XKB_CONFIG_ROOT="$APP_ROOT/share/X11/xkb"
 export FONTCONFIG_FILE="$APP_ROOT/share/fontconfig/fonts.conf"
 export ALSA_CONFIG_PATH="$APP_ROOT/share/alsa/alsa.conf"
 export SAMNAT_AUDIO_LIB_DIR="$APP_ROOT/lib/audio"
+export SAMNAT_FLUIDSYNTH_ENGINE="$APP_ROOT/bin/samnat-fluidsynth"
+export SAMNAT_FLUIDSYNTH_CPU_CORES=3
 export LD_LIBRARY_PATH="$APP_ROOT/lib/audio:$APP_ROOT/lib:${LD_LIBRARY_PATH:-}"
 export PATH="$APP_ROOT/bin:/usr/local/bin:/usr/bin:/bin:/sbin"
 
@@ -53,6 +84,7 @@ done
 for module in snd_bcm2835 snd_seq snd_seq_midi snd_usb_audio; do
 	modprobe "$module" 2>/dev/null || true
 done
+boot_mark 'módulos de áudio processados'
 
 SF_DIR="$HOME/.samnat-synth/soundfonts"
 mkdir -p "$DATA_ROOT/soundfonts" "$HOME/.samnat-synth" "$SF_DIR"
@@ -66,25 +98,37 @@ if [ -f "$DATA_ROOT/soundfonts/Pianos/k-pc88.sf2" ]; then
 fi
 
 FRAMEBUFFER=${SAMNAT_FRAMEBUFFER:-}
-for entry in /sys/class/graphics/fb*; do
-	[ -r "$entry/name" ] || continue
-	name=$(cat "$entry/name")
-	case "$name" in
-		*ili9486*|*ILI9486*|*piscreen*) FRAMEBUFFER="/dev/${entry##*/}"; break ;;
-	esac
-done
-if [ -z "$FRAMEBUFFER" ]; then
-	for entry in /sys/class/graphics/fb*; do
-		[ -r "$entry/virtual_size" ] || continue
-		size=$(cat "$entry/virtual_size")
-		case "$size" in 480,320|320,480) FRAMEBUFFER="/dev/${entry##*/}"; break ;; esac
-	done
+find_framebuffer() {
+	if [ -z "$FRAMEBUFFER" ]; then
+		for entry in /sys/class/graphics/fb*; do
+			[ -r "$entry/name" ] || continue
+			name=$(cat "$entry/name")
+			case "$name" in
+				*ili9486*|*ILI9486*|*piscreen*) FRAMEBUFFER="/dev/${entry##*/}"; break ;;
+			esac
+		done
+	fi
+	if [ -z "$FRAMEBUFFER" ]; then
+		for entry in /sys/class/graphics/fb*; do
+			[ -r "$entry/virtual_size" ] || continue
+			size=$(cat "$entry/virtual_size")
+			case "$size" in 480,320|320,480) FRAMEBUFFER="/dev/${entry##*/}"; break ;; esac
+		done
 fi
+}
+attempt=0
+while [ "$attempt" -lt 16 ]; do
+	find_framebuffer
+	[ -n "$FRAMEBUFFER" ] && [ -c "$FRAMEBUFFER" ] && break
+	attempt=$((attempt + 1))
+	[ "$attempt" -ge 16 ] || sleep 0.5
+done
 [ -n "$FRAMEBUFFER" ] || FRAMEBUFFER=/dev/fb0
 [ -c "$FRAMEBUFFER" ] || {
 	echo "Framebuffer $FRAMEBUFFER não encontrado. Confira o overlay MPI3501 e /dev/fb*." >&2
 	exit 1
 }
+boot_mark "framebuffer disponível: $FRAMEBUFFER"
 export QT_QPA_PLATFORM="linuxfb:fb=$FRAMEBUFFER:tty=/dev/tty2"
 echo "SamNat: framebuffer=$FRAMEBUFFER, terminal=/dev/tty2"
 if ! chvt 2; then
@@ -157,6 +201,7 @@ else
 	dmesg 2>/dev/null | grep -iE 'ads7846|xpt2046|spi0' | tail -20 || true
 fi
 
+boot_mark 'hardware preparado; iniciando AppRun'
 /usr/local/bin/samnat-splash "$FRAMEBUFFER" "$APP_ROOT/share/samnat/boot-logo.ppm" 90 || echo 'SamNat: falha ao mostrar logo (90%).'
 if [ -n "${touch_bridge_pid:-}" ]; then
 	trap 'kill "$touch_bridge_pid" 2>/dev/null || true' EXIT

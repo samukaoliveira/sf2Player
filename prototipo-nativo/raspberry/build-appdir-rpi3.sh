@@ -110,16 +110,16 @@ if [[ "$ARCH_OUTPUT" != aarch64 ]]; then
 	exit 1
 fi
 
-if ! "${DOCKER_CMD[@]}" exec "$BUILDER_NAME" test -f /cache/.samnat-arm64-build-deps-v2-ready; then
+if ! "${DOCKER_CMD[@]}" exec "$BUILDER_NAME" test -f /cache/.samnat-arm64-build-deps-v3-ready; then
 	echo "Instalando dependências ARM64 pela primeira vez no container persistente..."
 	"${DOCKER_CMD[@]}" exec -e DEBIAN_FRONTEND=noninteractive "$BUILDER_NAME" /bin/sh -ec '
 		rm -f /etc/apt/apt.conf.d/docker-clean
 		apt-get update
-		set -- alsa-utils binutils build-essential ca-certificates cmake curl dpkg-dev file fonts-dejavu-core git fluidsynth libasound2-dev libasound2-plugins libfluidsynth3 libgl1 libgtk-3-dev libopengl0 libudev-dev libqt6svg6 patchelf pkg-config qt6-base-dev qt6-base-dev-tools qt6-base-private-dev qt6-qpa-plugins qt6-svg-dev util-linux xz-utils
+		set -- alsa-utils binutils build-essential ca-certificates cmake curl dpkg-dev file fonts-dejavu-core git fluidsynth libasound2-dev libasound2-plugins libfluidsynth-dev libfluidsynth3 libgl1 libgtk-3-dev libopengl0 libudev-dev libqt6svg6 patchelf pkg-config qt6-base-dev qt6-base-dev-tools qt6-base-private-dev qt6-qpa-plugins qt6-svg-dev util-linux xz-utils
 		apt-get install -y "$@"
 		python3 --version
 		python3 --version | grep -Eq '^Python 3\.10\.'
-		touch /cache/.samnat-arm64-build-deps-v2-ready
+		touch /cache/.samnat-arm64-build-deps-v3-ready
 	'
 fi
 

@@ -98,6 +98,15 @@ depende dos módulos ALSA do kernel piCore e de o sequenciador ALSA estar
 disponível em `/dev/snd/seq`; o diagnóstico confirma esses dispositivos antes
 de investigar MIDI ou FluidSynth.
 
+O áudio do app usa `samnat-fluidsynth`, um adaptador nativo ligado diretamente
+à `libfluidsynth`; ele abre a saída ALSA e encaminha MIDI pela API C. O
+FluidSynth usa três núcleos de síntese (0–2). A thread ALSA de renderização
+recebe afinidade ao núcleo 3 e prioridade de tempo real. Essa afinidade reserva
+o núcleo para a thread de áudio do app; o kernel e outros processos ainda podem
+ser escalonados nele. Slots com volume zero são excluídos do roteamento de novas
+notas MIDI e do teclado virtual; as notas já iniciadas ainda recebem seus
+eventos de encerramento.
+
 ### LCD MPI3501 e XPT2046 no piCore 14.1
 
 Para a imagem com kernel `6.1.68-piCore-v8`, o script
@@ -115,6 +124,12 @@ nesse caso o app pode escolher essa saída em vez do HDMI. Os arquivos
 `config.before-samnat-lcd.txt` e `onboot.before-samnat-lcd.lst` preservam a
 configuração anterior. O funcionamento e a calibração do toque precisam ser
 verificados com a tela conectada e alimentação adequada.
+
+No dispositivo, abra **Configurações > Tela · 270°** para testar a orientação
+invertida. O Pi reinicia e mostra um botão de confirmação por 10 segundos. Se
+270° não for confirmado, a configuração original é restaurada e o Pi reinicia
+em 90°. Um watchdog também restaura 90° caso o app não consiga iniciar.
+
 ### Calibração do touch por pontos
 
 Na interface compacta, abra Configurações e selecione

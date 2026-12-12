@@ -19,4 +19,4 @@ ls -l /dev/snd 2>/dev/null || true
 echo "=== MIDI ALSA ==="
 /opt/samnat-synth/bin/aseqdump -l 2>&1 || true
 echo "=== FluidSynth empacotado ==="
-/opt/samnat-synth/bin/fluidsynth --version 2>&1 || true
+/opt/samnat-synth/bin/samnat-fluidsynth --version 2>&1 || /opt/samnat-synth/bin/fluidsynth --version 2>&1 || true

@@ -19,6 +19,10 @@ const DATA_DIR = path.join(os.homedir(), '.samnat-synth');
 const SF_DIR = path.join(DATA_DIR, 'soundfonts');
 const SCENE_FILE = path.join(DATA_DIR, 'scenes.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const DISPLAY_ROTATION_PENDING_FILE = process.env.SAMNAT_DISPLAY_ROTATION_PENDING_FILE || path.join(DATA_DIR, 'display-rotation-pending');
+const DISPLAY_ROTATION_BACKUP_FILE = process.env.SAMNAT_DISPLAY_ROTATION_BACKUP_FILE || path.join(DATA_DIR, 'display-config-before-270.txt');
+let displayRotationConfirmationTimer = null;
+let displayRotationConfirmButton = null;
 const ICON_DIR = path.join(__dirname, 'icons');
 const APP_LOGO_FILE = [
   path.join(__dirname, 'samnat-logo.png'),
@@ -60,6 +64,71 @@ function saveSettings() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ audioBufferProfileId }, null, 2));
   } catch (_) { /* Settings persistence must not interrupt playing audio. */ }
+}
+function getDisplayBootConfig() {
+  const candidates = [process.env.SAMNAT_DISPLAY_BOOT_CONFIG,
+    '/mnt/mmcblk0p1/config.txt', '/mnt/sda1/config.txt', '/mnt/sdb1/config.txt'].filter(Boolean);
+  return candidates.find(file => fs.existsSync(file)) || '';
+}
+function writeDisplayBootConfig(file, contents) {
+  const mountPoint = path.dirname(file);
+  const remount = spawnSync('mount', ['-o', 'remount,rw', mountPoint], { stdio: 'ignore' });
+  if (remount.error || remount.status !== 0) {
+    throw new Error(`Não foi possível habilitar escrita na partição de boot (${mountPoint}).`);
+  }
+  fs.writeFileSync(file, contents);
+  spawnSync('sync', [], { stdio: 'ignore' });
+}
+function clearDisplayRotationPending() {
+  clearInterval(displayRotationConfirmationTimer);
+  displayRotationConfirmationTimer = null;
+  for (const file of [DISPLAY_ROTATION_PENDING_FILE, DISPLAY_ROTATION_BACKUP_FILE]) {
+    try { fs.unlinkSync(file); } catch (_) { /* Nothing to clear. */ }
+  }
+}
+function revertDisplayRotationAndReboot() {
+  try {
+    if (!fs.existsSync(DISPLAY_ROTATION_BACKUP_FILE)) throw new Error('Backup da configuração original ausente.');
+    const configFile = getDisplayBootConfig();
+    if (!configFile) throw new Error('Não encontrei o config.txt da partição de boot.');
+    writeDisplayBootConfig(configFile, fs.readFileSync(DISPLAY_ROTATION_BACKUP_FILE, 'utf8'));
+    clearDisplayRotationPending();
+    powerAction('reboot');
+  } catch (error) {
+    if (displayRotationConfirmButton) displayRotationConfirmButton.setText(`Falha ao voltar para 90°: ${error.message}`);
+    picoreStartupLog(`falha ao restaurar rotação 90: ${error.message}`);
+  }
+}
+function requestDisplayRotation270() {
+  if (fs.existsSync(DISPLAY_ROTATION_PENDING_FILE)) {
+    status.setText('Já existe um teste de rotação pendente. Reinicie o Pi para concluir.');
+    return;
+  }
+  const configFile = getDisplayBootConfig();
+  if (!configFile) {
+    status.setText('Não encontrei config.txt na partição de boot.');
+    return;
+  }
+  try {
+    const original = fs.readFileSync(configFile, 'utf8');
+    const rotationLine = /^([ \t]*dtoverlay=tft35a,[^\r\n]*?\brotate=)(90|270)([^\r\n]*)$/m;
+    const match = original.match(rotationLine);
+    if (!match) throw new Error('Overlay tft35a com rotação 90° ou 270° não encontrado.');
+    if (match[2] === '270') {
+      status.setText('O display já está configurado para 270°.');
+      return;
+    }
+    fs.mkdirSync(path.dirname(DISPLAY_ROTATION_PENDING_FILE), { recursive: true });
+    fs.writeFileSync(DISPLAY_ROTATION_BACKUP_FILE, original);
+    fs.writeFileSync(DISPLAY_ROTATION_PENDING_FILE, '270\n');
+    const updated = original.replace(rotationLine, (_line, prefix, _angle, suffix) => `${prefix}270${suffix}`);
+    writeDisplayBootConfig(configFile, updated);
+    status.setText('Reiniciando para testar a rotação 270°…');
+    powerAction('reboot');
+  } catch (error) {
+    clearDisplayRotationPending();
+    status.setText(`Não foi possível configurar 270°: ${error.message}`);
+  }
 }
 const window = new QMainWindow();
 window.setWindowTitle('SamNat Synth — Nativo');
@@ -308,6 +377,15 @@ startupLayout.addWidget(startupProgressBar);
 const startupChooseButton = button('Escolher timbre…', () => chooseStartupSoundFont());
 startupChooseButton.setEnabled(false);
 startupLayout.addWidget(startupChooseButton);
+if (process.env.SAMNAT_PICORE === '1' && fs.existsSync(DISPLAY_ROTATION_PENDING_FILE)) {
+  displayRotationConfirmButton = button('Manter display em 270° · 10s', () => {
+    clearDisplayRotationPending();
+    displayRotationConfirmButton.setText('Rotação 270° mantida');
+    displayRotationConfirmButton.setEnabled(false);
+  });
+  displayRotationConfirmButton.setMinimumHeight(COMPACT_UI ? 51 : 44);
+  startupLayout.addWidget(displayRotationConfirmButton);
+}
 startupDialog.addEventListener('finished', () => {
   if (!startupDialogReleased) setTimeout(showStartupDialog, 0);
 });
@@ -316,6 +394,21 @@ function showStartupDialog() {
   startupDialog.show();
   startupDialog.raise();
   startupDialog.update();
+}
+function startDisplayRotationConfirmation() {
+  if (!displayRotationConfirmButton) return;
+  let remaining = 10;
+  displayRotationConfirmButton.setText(`Manter display em 270° · ${remaining}s`);
+  displayRotationConfirmationTimer = setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      displayRotationConfirmButton.setText('Voltando o display para 90°…');
+      displayRotationConfirmButton.setEnabled(false);
+      revertDisplayRotationAndReboot();
+      return;
+    }
+    displayRotationConfirmButton.setText(`Manter display em 270° · ${remaining}s`);
+  }, 1000);
 }
 function setStartupProgress(text, value) {
   startupStatusLabel.setText(text);
@@ -408,7 +501,7 @@ function openExternalSoundFont(onSelect, title) {
   keepDialogUntilFinished(dialog);
   showDialog(dialog);
 }
-function openSoundFontBrowser(title, onSelect) {
+function openSoundFontBrowser(title, onSelect, currentFile = '', slot = null) {
   const soundFonts = listBundledSoundFonts();
   const categories = [...new Set(soundFonts.map(item => item.category))]
     .sort((a, b) => a.localeCompare(b, 'pt-BR'));
@@ -422,7 +515,7 @@ function openSoundFontBrowser(title, onSelect) {
     browser.setMinimumSize(520, 480);
   }
   const browserLayout = new QBoxLayout(Direction.TopToBottom);
-  browserLayout.setContentsMargins(10, 8, 10, 8);
+  browserLayout.setContentsMargins(COMPACT_UI ? 4 : 10, COMPACT_UI ? 3 : 8, COMPACT_UI ? 4 : 10, COMPACT_UI ? 3 : 8);
   browserLayout.setSpacing(7);
   browser.setLayout(browserLayout);
 
@@ -433,7 +526,7 @@ function openSoundFontBrowser(title, onSelect) {
   titleLayout.addWidget(label(title, 'font-size: 15px; font-weight: 700; color: #165dba;'), 1);
   const closeButton = button('Fechar', () => closeBrowser());
   setButtonIcon(closeButton, 'close', 14);
-  closeButton.setFixedSize(86, 42);
+  closeButton.setFixedSize(86, COMPACT_UI ? 51 : 42);
   closeButton.setInlineStyle('padding: 4px 8px; border: 2px solid #2e90fa; border-radius: 8px; background: #eaf2ff; color: #0866ff; font-weight: 700;');
   titleLayout.addWidget(closeButton);
   browserLayout.addWidget(titleRow);
@@ -443,54 +536,90 @@ function openSoundFontBrowser(title, onSelect) {
   const categoryCounts = new Map();
   for (const item of soundFonts) categoryCounts.set(item.category, (categoryCounts.get(item.category) || 0) + 1);
   categories.forEach(category => categorySelect.addItem(undefined, `${category} · ${categoryCounts.get(category)}`));
-  if (categories.length) categorySelect.setCurrentIndex(0);
-  categorySelect.setMinimumHeight(COMPACT_UI ? 44 : 38);
-  browserLayout.addWidget(categorySelect);
-
-  const listArea = new QScrollArea();
-  listArea.setWidgetResizable(true);
-  listArea.setInlineStyle('border: 1px solid #d8e7ff; border-radius: 8px; background: #f8fbff;');
-  browserLayout.addWidget(listArea, 1);
-  const emptyLabel = label(soundFonts.length ? 'Escolha uma categoria para ver os timbres.' : 'Nenhum SF2 instalado na biblioteca.', 'font-size: 12px; color: #667085; padding: 10px;');
-  browserLayout.addWidget(emptyLabel);
-
-  const externalButton = button('Explorar arquivos SF2…', () => {
+  const currentSoundFont = soundFonts.find(item => path.resolve(item.file) === path.resolve(currentFile));
+  const initialCategory = currentSoundFont ? categories.indexOf(currentSoundFont.category) : 0;
+  if (categories.length) categorySelect.setCurrentIndex(Math.max(0, initialCategory));
+  const categoryRow = new QWidget();
+  const categoryRowLayout = new QBoxLayout(Direction.LeftToRight);
+  categoryRow.setLayout(categoryRowLayout);
+  categoryRowLayout.setContentsMargins(0, 0, 0, 0);
+  categoryRowLayout.setSpacing(5);
+  categorySelect.setMinimumHeight(COMPACT_UI ? 51 : 38);
+  categoryRowLayout.addWidget(categorySelect, 2);
+  const externalButton = button('Explorar…', () => {
     closeBrowser();
     openExternalSoundFont(onSelect, title);
   });
+  if (COMPACT_UI) externalButton.setMinimumHeight(51);
+  externalButton.setToolTip('Explorar arquivos SF2…');
   setButtonIcon(externalButton, 'folder', 16);
-  browserLayout.addWidget(externalButton);
+  categoryRowLayout.addWidget(externalButton, 1);
+  browserLayout.addWidget(categoryRow);
+
+  browserLayout.addWidget(label('Timbre', 'font-size: 12px; font-weight: 700; color: #475467;'));
+  const soundFontSelect = createMidiNavigableSelect();
+  soundFontSelect.setMinimumHeight(COMPACT_UI ? 51 : 38);
+  browserLayout.addWidget(soundFontSelect);
+
+  if (slot) {
+    browserLayout.addWidget(label('Controlador do slot', 'font-size: 12px; font-weight: 700; color: #475467;'));
+    const controllerChoices = [{ id: null, name: 'Padrão · primeiro controlador conectado' }, ...midiPorts
+      .filter(port => midiInputs.has(port.id))
+      .map(port => ({ id: port.id, name: port.name }))];
+    const controllerSelect = createMidiNavigableSelect();
+    controllerSelect.setMinimumHeight(COMPACT_UI ? 51 : 38);
+    controllerChoices.forEach(choice => controllerSelect.addItem(undefined, choice.name));
+    const controllerIndex = controllerChoices.findIndex(choice => choice.id === (slot.controllerId || null));
+    controllerSelect.setCurrentIndex(controllerIndex >= 0 ? controllerIndex : 0);
+    controllerSelect.addEventListener('currentIndexChanged', index => {
+      const choice = controllerChoices[index] || controllerChoices[0];
+      slot.controllerId = choice.id;
+      slot.controllerName = choice.id ? choice.name : '';
+      updateSlotMidiButtons();
+      status.setText(choice.id
+        ? `Parte ${slot.channel + 1} controlada por “${choice.name}”.`
+        : `Parte ${slot.channel + 1} seguirá o controlador padrão.`);
+    });
+    browserLayout.addWidget(controllerSelect);
+  }
 
   function closeBrowser() {
     if (COMPACT_UI) closeCompactPanel(browser);
     else browser.reject();
   }
+  let updatingSoundFontSelect = false;
   function renderCategory(index) {
-    const content = new QWidget();
-    const contentLayout = new QBoxLayout(Direction.TopToBottom);
-    contentLayout.setContentsMargins(6, 6, 6, 6);
-    contentLayout.setSpacing(5);
-    content.setLayout(contentLayout);
     const category = categories[index];
     const entries = soundFonts.filter(item => item.category === category);
-    emptyLabel.setVisible(entries.length === 0);
-    entries.forEach(item => {
-      const itemButton = button(item.name, () => {
-        closeBrowser();
-        onSelect(item.file);
-      });
-      itemButton.setToolTip(item.relative);
-      itemButton.setMinimumHeight(COMPACT_UI ? 42 : 36);
-      itemButton.setInlineStyle('padding: 7px 10px; border: 1px solid #cfe0ff; border-radius: 7px; background: #ffffff; color: #165dba; text-align: left; font-weight: 600;');
-      contentLayout.addWidget(itemButton);
-    });
-    contentLayout.addStretch(1);
-    const previous = listArea.widget();
-    listArea.setWidget(content);
-    if (previous) previous.deleteLater();
+    updatingSoundFontSelect = true;
+    soundFontSelect.clear();
+    if (entries.length) {
+      entries.forEach(item => soundFontSelect.addItem(undefined, item.name));
+      const selectedIndex = currentSoundFont && path.resolve(currentSoundFont.file) === path.resolve(entries[0].file)
+        ? 0
+        : entries.findIndex(item => currentSoundFont && path.resolve(item.file) === path.resolve(currentSoundFont.file));
+      soundFontSelect.setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
+      soundFontSelect.setEnabled(true);
+    } else {
+      soundFontSelect.addItem(undefined, 'Nenhum SF2 nesta categoria');
+      soundFontSelect.setEnabled(false);
+    }
+    updatingSoundFontSelect = false;
   }
   categorySelect.addEventListener('currentIndexChanged', renderCategory);
-  if (categories.length) renderCategory(0);
+  soundFontSelect.addEventListener('currentIndexChanged', index => {
+    if (updatingSoundFontSelect) return;
+    const entries = soundFonts.filter(item => item.category === categories[categorySelect.currentIndex()]);
+    const selected = entries[index];
+    if (!selected) return;
+    closeBrowser();
+    onSelect(selected.file);
+  });
+  if (categories.length) renderCategory(Math.max(0, initialCategory));
+  else {
+    soundFontSelect.addItem(undefined, 'Nenhum SF2 instalado na biblioteca');
+    soundFontSelect.setEnabled(false);
+  }
   if (COMPACT_UI) {
     browser.setGeometry(0, 0, central.width(), central.height());
     showCompactPanel(browser);
@@ -872,7 +1001,7 @@ worker.on('online', () => {
 });
 armAudioStartupWatchdog();
 const audioDeviceList = createMidiNavigableSelect();
-audioDeviceList.setMinimumHeight(COMPACT_UI ? 32 : 38);
+audioDeviceList.setMinimumHeight(COMPACT_UI ? 51 : 38);
 audioDeviceList.setMinimumWidth(COMPACT_UI ? 70 : 300);
 let audioDevices = [];
 let refreshingAudioDevices = false;
@@ -890,7 +1019,7 @@ if (COMPACT_UI) {
   audioDialog.setMaximumSize(480, 310);
 }
 const audioDialogLayout = new QBoxLayout(Direction.TopToBottom);
-audioDialogLayout.setContentsMargins(COMPACT_UI ? 7 : 18, COMPACT_UI ? 7 : 16, COMPACT_UI ? 7 : 18, COMPACT_UI ? 7 : 16);
+audioDialogLayout.setContentsMargins(COMPACT_UI ? 3 : 18, COMPACT_UI ? 3 : 16, COMPACT_UI ? 3 : 18, COMPACT_UI ? 3 : 16);
 audioDialogLayout.setSpacing(COMPACT_UI ? 5 : 12);
 audioDialog.setLayout(audioDialogLayout);
 const audioDialogContent = new QWidget();
@@ -919,7 +1048,10 @@ audioDeviceLineLayout.addWidget(label('Saída', 'font-size: 12px; font-weight: 7
 audioDeviceLineLayout.addWidget(audioDeviceList, 1);
 const refreshAudioButton = button('Atualizar', refreshAudioDevices);
 setButtonIcon(refreshAudioButton, 'refresh', 16);
-if (COMPACT_UI) refreshAudioButton.setText('');
+if (COMPACT_UI) {
+  refreshAudioButton.setText('');
+  refreshAudioButton.setMinimumHeight(70);
+}
 audioDeviceLineLayout.addWidget(refreshAudioButton);
 audioDialogContentLayout.addWidget(audioDeviceLine);
 if (COMPACT_UI) audioDeviceList.setInlineStyle('font-size: 15px;');
@@ -931,7 +1063,7 @@ audioBufferLineLayout.setContentsMargins(0, 0, 0, 0);
 audioBufferLineLayout.setSpacing(COMPACT_UI ? 4 : 8);
 audioBufferLineLayout.addWidget(label('Buffer', 'font-size: 12px; font-weight: 700; color: #475467;'));
 const audioBufferList = createMidiNavigableSelect();
-audioBufferList.setMinimumHeight(COMPACT_UI ? 32 : 38);
+audioBufferList.setMinimumHeight(COMPACT_UI ? 51 : 38);
 AUDIO_BUFFER_PROFILES.forEach(profile => audioBufferList.addItem(undefined, profile.label));
 audioBufferList.setCurrentIndex(Math.max(0, AUDIO_BUFFER_PROFILES.findIndex(profile => profile.id === audioBufferProfileId)));
 audioBufferLineLayout.addWidget(audioBufferList, 1);
@@ -962,7 +1094,7 @@ const testAudioButton = button('Teste direto de som · 440 Hz', () => {
 setButtonIcon(testAudioButton, 'audio');
 if (COMPACT_UI) {
   testAudioButton.setText('Testar áudio · 440 Hz');
-  testAudioButton.setFixedHeight(36);
+  testAudioButton.setFixedHeight(58);
 }
 audioDialogContentLayout.addWidget(testAudioButton);
 const audioShortcuts = label('Atalhos: volume F11/F12 · brilho F5 (−)/F6 (+) · teclas Fn', 'font-size: 12px; color: #65676b;');
@@ -983,6 +1115,7 @@ const closeAudioDialogButton = button('Fechar', () => {
     closeCompactPanel(audioDialog);
   } else audioDialog.reject();
 });
+if (COMPACT_UI) closeAudioDialogButton.setMinimumHeight(70);
 setButtonIcon(closeAudioDialogButton, 'close', 16);
 audioDialogActionsLayout.addStretch(1);
 audioDialogActionsLayout.addWidget(closeAudioDialogButton);
@@ -1059,7 +1192,7 @@ function openMidiSettingsDialog() {
     midiSettingsDialog.setWindowTitle('Controladores MIDI');
     midiSettingsDialog.setMinimumWidth(420);
     const midiSettingsLayout = new QBoxLayout(Direction.TopToBottom);
-    midiSettingsLayout.setContentsMargins(18, 16, 18, 16);
+    midiSettingsLayout.setContentsMargins(COMPACT_UI ? 4 : 18, COMPACT_UI ? 4 : 16, COMPACT_UI ? 4 : 18, COMPACT_UI ? 4 : 16);
     midiSettingsLayout.setSpacing(10);
     midiSettingsDialog.setLayout(midiSettingsLayout);
     midiConnectionLayout.removeWidget(midiList);
@@ -1098,6 +1231,12 @@ settingsMenuItem('Controladores MIDI', 'midi', 'Escolher e atualizar os controla
   closeSettingsMenu();
   setTimeout(openMidiSettingsDialog, 100);
 });
+if (COMPACT_UI && process.env.SAMNAT_PICORE === '1') {
+  settingsMenuItem('Tela · 270°', 'monitor', 'Reiniciar para testar 270°; confirme em 10 segundos ou volta para 90°', () => {
+    closeSettingsMenu();
+    setTimeout(requestDisplayRotation270, 100);
+  });
+}
 if (!COMPACT_UI) keepDialogUntilFinished(settingsMenu);
 
 let midiSequence = null;
@@ -1114,7 +1253,6 @@ let midiSequenceTimer = null;
 let midiSequenceUiTimer = null;
 let midiSequencePlayRequested = false;
 let midiSequenceButton;
-let midiSequenceFileLabel;
 let midiSequenceStatus;
 let midiSequencePositionLabel;
 let midiPlayerPanel;
@@ -1246,7 +1384,6 @@ function chooseMidiSequenceFile() {
       midiSequencePreparedFile = '';
       midiSequencePosition = 0;
       midiSequenceEventIndex = 0;
-      midiSequenceFileLabel.setText(path.basename(file));
       midiSequenceStatus.setText(`Pronto · ${sequence.events.length} eventos · ${sequence.division} ticks/semínima`);
       midiSequenceButton.setText('▶');
       updateMidiSequencePosition();
@@ -1301,15 +1438,13 @@ const midiPlayerOpenFileButton = button('Abrir arquivo MIDI', chooseMidiSequence
 setButtonIcon(midiPlayerOpenFileButton, 'folder', 18);
 midiPlayerOpenFileButton.setFixedHeight(52);
 midiPlayerLayout.addWidget(midiPlayerOpenFileButton);
-midiSequenceFileLabel = label('Nenhum arquivo selecionado', 'font-size: 12px; font-weight: 600; color: #344054;');
-midiSequenceFileLabel.setWordWrap(true);
-midiPlayerLayout.addWidget(midiSequenceFileLabel);
 midiSequencePositionLabel = label('0:00 / 0:00', 'font-size: 13px; font-weight: 700; color: #165dba;');
 midiPlayerLayout.addWidget(midiSequencePositionLabel);
 const midiPlayerSeekRow = new QWidget();
 const midiPlayerSeekLayout = new QBoxLayout(Direction.LeftToRight);
 midiPlayerSeekRow.setLayout(midiPlayerSeekLayout);
 midiPlayerSeekLayout.setContentsMargins(0, 0, 0, 0);
+midiPlayerSeekLayout.setSpacing(8);
 const midiPreviousMeasureButton = button('|◀', () => seekMidiSequenceMeasure(-1));
 midiPreviousMeasureButton.setFixedSize(48, 52);
 midiPlayerSeekLayout.addWidget(midiPreviousMeasureButton, 1);
@@ -1742,7 +1877,7 @@ function removeSlot(channel) {
     `Removendo parte ${channel + 1} e reorganizando as partes restantes...`);
 }
 
-function chooseSoundFont(channel) {
+function chooseSoundFont(channel, focusCurrent = false) {
   if (clearingScene || !slots[channel] || !rows[channel]) return;
   openSoundFontBrowser(`Timbres · parte ${channel + 1}`, file => {
   if (!slots[channel] || !rows[channel]) return;
@@ -1762,7 +1897,7 @@ function chooseSoundFont(channel) {
   status.setText(audioReady
     ? `Carregando ${path.basename(file)} no canal ${channel + 1}...`
     : `SF2 selecionado; aguardando áudio. Estado: ${audioStartupStage}`);
-  });
+  }, focusCurrent ? slots[channel].file : '', slots[channel]);
 }
 
 function beginSoundFontProgress(channel) {
@@ -1861,10 +1996,10 @@ function makeCompactSlot(slot) {
   midiLearn.setInlineStyle(`padding: 2px 4px; border: 1px solid #d8dee8; border-radius: 6px; background: #ffffff; color: #344054; font-size: ${COMPACT_UI ? 13 : 12}px; font-weight: 700;`);
   midiLearn.setToolTip(`MIDI Learn · volume da parte ${slot.channel + 1}`);
   rowLine.addWidget(midiLearn);
-  const settingsButton = button('', () => openSlotSettings());
+  const settingsButton = button('', () => chooseSoundFont(slot.channel, true));
   setButtonIcon(settingsButton, 'settings', 16);
   settingsButton.setFixedSize(COMPACT_UI ? 72 : 28, COMPACT_UI ? 68 : 26);
-  settingsButton.setToolTip(`Configurações da parte ${slot.channel + 1}`);
+  settingsButton.setToolTip(`Selecionar timbre da parte ${slot.channel + 1}`);
   rowLine.addWidget(settingsButton);
   const removeButton = button('', () => removeSlot(slot.channel));
   setButtonIcon(removeButton, 'trash', 16);
@@ -2001,10 +2136,6 @@ function makeCompactSlot(slot) {
   closeLayout.addWidget(closeButton);
   dialogLayout.addWidget(closeLine);
 
-  function openSlotSettings() {
-    detailName.setText(name.text());
-    if (COMPACT_UI) showCompactPanel(dialog); else showDialog(dialog);
-  }
   if (!COMPACT_UI) keepDialogUntilFinished(dialog);
   rows[slot.channel] = {
     container: row, name, detailName, instrumentIcon, midiDevice, bank, program, test,
@@ -2211,7 +2342,7 @@ function createPianoKey(note, isBlack) {
   pianoKeyStyles.set(note, { idle: idleStyle, active: activeStyle });
   key.addEventListener('pressed', () => {
     setPianoNoteActive(note, 'virtual-keyboard', true);
-    const channels = slots.filter(slot => slot.loaded).map(slot => slot.channel);
+    const channels = slots.filter(slot => slot.loaded && slot.volume > 0).map(slot => slot.channel);
     activeKeyboardNoteRoutes.set(note, channels);
     if (!sendDirectNotes(channels, true, note, 100)) worker.postMessage({ type: 'note-on', source: 'keyboard', note, velocity: 100 });
   });
@@ -2353,8 +2484,8 @@ function openFluidSynthMidiOutput() {
       .find(index => /SamNatSynth/i.test(output.getPortName(index)));
     if (portIndex === undefined) {
       output.closePort();
-      writeAudioWorkerLog('ALSA MIDI OUTPUT: FluidSynth port SamNatSynth was not found; CLI fallback remains active.');
-      status.setText('Porta MIDI direta do FluidSynth indisponível; usando o caminho alternativo pela CLI.');
+      writeAudioWorkerLog('ALSA MIDI OUTPUT: FluidSynth port SamNatSynth was not found; native engine fallback remains active.');
+      status.setText('Porta MIDI direta do FluidSynth indisponível; usando o motor nativo.');
       return false;
     }
     output.openPort(portIndex, 'SamNat app MIDI output');
@@ -2364,7 +2495,7 @@ function openFluidSynthMidiOutput() {
   } catch (error) {
     closeFluidSynthMidiOutput();
     writeAudioWorkerLog(`ALSA MIDI OUTPUT ERROR: ${error.message}`);
-    status.setText(`Falha na conexão MIDI direta do FluidSynth; usando CLI: ${error.message}`);
+    status.setText(`Falha na conexão MIDI direta do FluidSynth; usando o motor nativo: ${error.message}`);
     return false;
   }
 }
@@ -2482,7 +2613,7 @@ function openSlotMidiDialog(slot) {
   dialog.setWindowTitle(`Controlador MIDI · parte ${slot.channel + 1}`);
   dialog.setMinimumWidth(390);
   const dialogLayout = new QBoxLayout(Direction.TopToBottom);
-  dialogLayout.setContentsMargins(18, 16, 18, 16);
+  dialogLayout.setContentsMargins(COMPACT_UI ? 4 : 18, COMPACT_UI ? 4 : 16, COMPACT_UI ? 4 : 18, COMPACT_UI ? 4 : 16);
   dialogLayout.setSpacing(12);
   dialog.setLayout(dialogLayout);
   dialogLayout.addWidget(label('Escolha qual controlador toca este slot.', 'font-size: 14px; font-weight: 600; color: #344054;'));
@@ -2490,6 +2621,7 @@ function openSlotMidiDialog(slot) {
     .filter(port => midiInputs.has(port.id))
     .map(port => ({ id: port.id, name: port.name }))];
   const selector = createMidiNavigableSelect();
+  selector.setMinimumHeight(COMPACT_UI ? 51 : 38);
   choices.forEach(choice => selector.addItem(undefined, choice.name));
   const selectedIndex = choices.findIndex(choice => choice.id === (slot.controllerId || null));
   selector.setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
@@ -2504,6 +2636,10 @@ function openSlotMidiDialog(slot) {
     if (COMPACT_UI) { applyChoice(); closeCompactPanel(dialog); }
     else dialog.accept();
   });
+  if (COMPACT_UI) {
+    cancel.setMinimumHeight(70);
+    apply.setMinimumHeight(70);
+  }
   setButtonIcon(cancel, 'close', 16);
   setButtonIcon(apply, 'check', 16);
   actionsLayout.addWidget(cancel, 1);
@@ -2683,7 +2819,7 @@ function handleMidiMessage(inputId, bytes) {
   if (command === 0xb0 && navigateActiveSelectFromMidi(inputId, midiChannel, note, value)) return;
   const channel = midiChannel % CHANNELS;
   const targetSlots = routedSlotsForMidi(inputId, midiChannel);
-  const channels = targetSlots.filter(slot => slot.loaded).map(slot => slot.channel);
+  const channels = targetSlots.filter(slot => slot.loaded && slot.volume > 0).map(slot => slot.channel);
   const visualSource = `midi:${inputId}:${midiChannel}`;
   if (command === 0x90 && value > 0) {
     if (targetSlots.length) setPianoNoteActive(note, visualSource, true);
@@ -3152,14 +3288,14 @@ function installCompactUi() {
   midiConnectionLayout.removeWidget(refreshMidiButton);
   midiConnectionLayout.removeWidget(defaultMidiButton);
   midiList.setMinimumWidth(0);
-  midiList.setMinimumHeight(32);
+  midiList.setMinimumHeight(51);
   midiRouting.setMinimumWidth(0);
-  midiRouting.setMinimumHeight(32);
+  midiRouting.setMinimumHeight(51);
   refreshMidiButton.setMinimumWidth(42);
-  refreshMidiButton.setFixedHeight(32);
+  refreshMidiButton.setFixedHeight(51);
   refreshMidiButton.setText('');
   defaultMidiButton.setMinimumWidth(110);
-  defaultMidiButton.setFixedHeight(32);
+  defaultMidiButton.setFixedHeight(51);
   defaultMidiButton.setText('Usar padrão');
   midiActionsLayout.addWidget(refreshMidiButton);
   midiActionsLayout.addWidget(defaultMidiButton, 1);
@@ -3169,14 +3305,16 @@ function installCompactUi() {
   midiSettingsDialog.setMinimumWidth(440);
   midiSettingsDialog.setMaximumSize(480, 310);
   const midiSettingsLayout = new QBoxLayout(Direction.TopToBottom);
-  midiSettingsLayout.setContentsMargins(8, 8, 8, 8);
+  midiSettingsLayout.setContentsMargins(3, 3, 3, 3);
   midiSettingsLayout.setSpacing(6);
   midiSettingsDialog.setLayout(midiSettingsLayout);
   midiSettingsLayout.addWidget(midiTitle);
   midiSettingsLayout.addWidget(midiList);
   midiSettingsLayout.addWidget(midiRouting);
   midiSettingsLayout.addWidget(midiActions);
-  midiSettingsLayout.addWidget(button('Fechar', () => closeCompactPanel(midiSettingsDialog)));
+  const closeMidiSettingsButton = button('Fechar', () => closeCompactPanel(midiSettingsDialog));
+  closeMidiSettingsButton.setMinimumHeight(70);
+  midiSettingsLayout.addWidget(closeMidiSettingsButton);
   audioDialogStatus.setMinimumHeight(30);
   midiConnectionPanel.hide();
   audioDialog.setWindowTitle('Buffer e áudio');
@@ -3530,6 +3668,7 @@ worker.on('message', message => {
     const bufferText = `${message.periodSize || selectedAudioBufferProfile().periodSize}×${message.periods || selectedAudioBufferProfile().periods}`;
     setStartupProgress(`FluidSynth pronto em ${message.label} · buffer ${bufferText}.`, 20);
     writeAudioWorkerLog(`AUDIO READY: ${message.backend} ${message.label}`);
+    picoreStartupLog(`saída de áudio pronta (${message.backend} ${message.label})`);
     clearTimeout(audioStartupTimer);
     status.setText(audioDevices.length
       ? `FluidSynth nativo abriu ${message.backend} em ${message.label} · carregue um SF2 para tocar teclado ou MIDI.`
@@ -3593,6 +3732,7 @@ worker.on('message', message => {
     slot.loaded = true;
     if (startupExpectedChannels.has(message.channel)) {
       startupLoadedChannels.add(message.channel);
+      picoreStartupLog(`SoundFont inicial carregado no slot ${message.channel + 1}`);
       updateStartupSoundFontProgress(message.channel, 100);
       maybeReleaseStartupDialog();
     }
@@ -3681,7 +3821,11 @@ worker.on('exit', code => {
   }
 });
 function picoreStartupLog(stage) {
-  if (process.env.SAMNAT_PICORE === '1') console.log(`SamNat: ${stage}`);
+  if (process.env.SAMNAT_PICORE === '1') {
+    let uptime = 'indisponível';
+    try { uptime = `${Number(fs.readFileSync('/proc/uptime', 'utf8').split(/\s+/)[0]).toFixed(2)}s`; } catch (_) {}
+    console.log(`[boot +${uptime}] SamNat: ${stage}`);
+  }
 }
 picoreStartupLog('detectando saídas de áudio');
 refreshAudioDevices();
@@ -3719,6 +3863,7 @@ if (process.env.SAMNAT_KIOSK === '1') {
   }, 600);
 } else window.show();
 showStartupDialog();
+startDisplayRotationConfirmation();
 picoreStartupLog('janela exibida; aguardando eventos');
 if (COMPACT_UI && process.env.SAMNAT_PICORE === '1') {
   const shortcut = new QShortcut(window);

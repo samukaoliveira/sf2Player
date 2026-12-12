@@ -88,7 +88,9 @@ touch "$DATA_ROOT/autostart"
 
 if [[ -n "$BOOT_MOUNT" ]]; then
 	grep -Fxq 'dtparam=spi=on' "$BOOT_MOUNT/config.txt" || printf '\n# SamNat Synth · MPI3501 LCD e XPT2046\ndtparam=spi=on\n' >> "$BOOT_MOUNT/config.txt"
-	grep -Fq 'dtoverlay=piscreen,drm' "$BOOT_MOUNT/config.txt" || printf 'dtoverlay=piscreen,drm,rotate=90\n' >> "$BOOT_MOUNT/config.txt"
+	if ! grep -Eq '^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:|$)' "$BOOT_MOUNT/config.txt"; then
+		printf 'dtoverlay=piscreen,drm,rotate=90\n' >> "$BOOT_MOUNT/config.txt"
+	fi
 fi
 
 sync

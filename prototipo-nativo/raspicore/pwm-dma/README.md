@@ -78,22 +78,39 @@ sudo /usr/local/bin/samnat-picore-check
 
 ## Modulação e dither
 
-O PCM estéreo de 44,1 kHz é interpolado linearmente por 16, seguido por um
-modulador sigma-delta MASH 1-1 de segunda ordem para PWM mark-space de 7 bits.
-O PWM é atualizado aproximadamente 705.600 vezes por segundo, mantendo o
-clock solicitado em 90.316.800 Hz. A interpolação causal acrescenta até um
+O PCM estéreo de 44,1 kHz usa interpolação linear e um modulador sigma-delta
+MASH 1-1 de segunda ordem para PWM mark-space. A versão padrão usa 7 bits e
+interpolação de 16×. É possível compilar variantes de 8 bits/8× ou 9 bits/4×
+com `SAMNAT_PWM_AUDIO_BITS=8` ou `9`. As três solicitam o mesmo clock de
+90.316.800 Hz; as frequências PWM são, respectivamente, 705.600, 352.800 e
+176.400 Hz. A interpolação causal acrescenta até um
 quadro PCM de atraso e não substitui um filtro de interpolação de alta ordem.
 Essa é uma implementação independente inspirada na descrição pública do modo
 2 do firmware, não uma cópia de seus coeficientes ou filtro.
 
-O DMA transfere 32 palavras por quadro PCM (128 bytes); um buffer de 64x3
-quadros usa 24.576 bytes DMA. O limite do buffer PCM é 16 KiB para limitar a
+Na versão de 7 bits o DMA transfere 32 palavras por quadro PCM (128 bytes);
+nas versões de 8 e 9 bits transfere 16 e 8 palavras, respectivamente. Um
+buffer de 64x3 quadros usa 24.576, 12.288 ou 6.144 bytes DMA. O limite do buffer PCM é 16 KiB para limitar a
 alocação DMA coerente. A maior taxa de transferências requer verificação de
 GAPO/WERR e estabilidade no Pi, especialmente com carga de CPU e USB.
 
 O TPDF opcional adiciona até 31 unidades PCM antes da modulação; uma etapa
-PWM de 7 bits equivale a 512 unidades PCM. O parâmetro vale para os próximos
+PWM equivale a 512, 256 ou 128 unidades PCM, conforme a resolução. O parâmetro vale para os próximos
 blocos convertidos e o padrão do script é desligado.
+
+Para gerar as versões de comparação em pastas separadas, execute em
+`prototipo-nativo/`:
+
+```sh
+SAMNAT_PWM_AUDIO_BITS=8 SAMNAT_PWM_AUDIO_OUTPUT="$PWD/raspicore/pwm-dma/build-mash8bit" \
+  ./raspicore/build-samnat-pwm-audio.sh /caminho/para/linux-piCore-6.1.68
+SAMNAT_PWM_AUDIO_BITS=9 SAMNAT_PWM_AUDIO_OUTPUT="$PWD/raspicore/pwm-dma/build-mash9bit" \
+  ./raspicore/build-samnat-pwm-audio.sh /caminho/para/linux-piCore-6.1.68
+```
+
+As variantes ainda precisam ser comparadas no Raspberry: a menor taxa de DMA e
+a maior resolução, por si só, não comprovam redução de ruído nem garantem a
+mesma qualidade sonora. Use o mesmo perfil de buffer ALSA na comparação.
 
 Para compilar explicitamente com TPDF ligado em uma pasta separada, execute em
 `prototipo-nativo/`:

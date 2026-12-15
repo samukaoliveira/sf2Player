@@ -51,12 +51,20 @@
 					SAMNAT_PWM_STA_GAPO1 | \
 					SAMNAT_PWM_STA_RERR1 | \
 					SAMNAT_PWM_STA_WERR1)
-#define SAMNAT_PWM_RANGE           128
+#ifndef SAMNAT_PWM_BITS
+#define SAMNAT_PWM_BITS            7
+#endif
+#if SAMNAT_PWM_BITS < 7 || SAMNAT_PWM_BITS > 9
+#error "SAMNAT_PWM_BITS must be 7, 8 or 9"
+#endif
+#define SAMNAT_PWM_RANGE           (1 << SAMNAT_PWM_BITS)
+#define SAMNAT_PWM_QUANT_SHIFT     (16 - SAMNAT_PWM_BITS)
+#define SAMNAT_PWM_QUANT_MASK      ((1 << SAMNAT_PWM_QUANT_SHIFT) - 1)
 #define SAMNAT_PWM_RATE            44100
-#define SAMNAT_PWM_OVERSAMPLE      16
+#define SAMNAT_PWM_OVERSAMPLE      (2048 / SAMNAT_PWM_RANGE)
 #define SAMNAT_PWM_BYTES_PER_FRAME (8 * SAMNAT_PWM_OVERSAMPLE)
 #define SAMNAT_PCM_BYTES_PER_FRAME 4
-/* Each PCM frame expands to 128 bytes of physically contiguous DMA memory. */
+/* Each PCM frame expands into a DMA buffer according to the oversampling. */
 #define SAMNAT_MAX_BUFFER_BYTES    (16 * 1024)
 
 #define SAMNAT_PWM_DMAC_CONFIG \
@@ -71,7 +79,7 @@
 static bool samnat_pwm_dither = SAMNAT_PWM_DEFAULT_DITHER;
 module_param_named(dither, samnat_pwm_dither, bool, 0644);
 MODULE_PARM_DESC(dither,
-		 "Enable low-level TPDF dither before the 7-bit sigma-delta modulator");
+		 "Enable low-level TPDF dither before the sigma-delta modulator");
 
 struct samnat_pwm_audio {
 	struct device *dev;
@@ -138,16 +146,16 @@ static u32 samnat_sample_to_pwm(struct samnat_pwm_audio *chip, int channel,
 	s32 first, second, carry, output;
 
 	if (dither) {
-		/* 31 PCM units peak, much less than one 7-bit PWM step (512). */
+		/* 31 PCM units peak, below one PWM quantization step. */
 		input += samnat_dither_random(&chip->dither_state[channel]);
 		input -= samnat_dither_random(&chip->dither_state[channel]);
 	}
 	first = input + chip->mash_error1[channel];
-	chip->mash_error1[channel] = first & 511;
+	chip->mash_error1[channel] = first & SAMNAT_PWM_QUANT_MASK;
 	second = chip->mash_error1[channel] + chip->mash_error2[channel];
-	chip->mash_error2[channel] = second & 511;
-	carry = second >> 9;
-	output = (first >> 9) + carry - chip->mash_previous_carry[channel];
+	chip->mash_error2[channel] = second & SAMNAT_PWM_QUANT_MASK;
+	carry = second >> SAMNAT_PWM_QUANT_SHIFT;
+	output = (first >> SAMNAT_PWM_QUANT_SHIFT) + carry - chip->mash_previous_carry[channel];
 	chip->mash_previous_carry[channel] = carry;
 	return clamp(output, 0, SAMNAT_PWM_RANGE - 1);
 }
@@ -549,7 +557,8 @@ static int samnat_pcm_prepare(struct snd_pcm_substream *substream)
 	atomic_set(&chip->dma_error_logged, 0);
 	atomic_set(&chip->pwm_error_periods, 0);
 	dev_info(chip->dev,
-		 "PCM modulator: 7-bit mark-space, 16x linear interpolation, second-order MASH 1-1, TPDF dither=%s\n",
+		 "PCM modulator: %u-bit mark-space, %ux linear interpolation, second-order MASH 1-1, TPDF dither=%s\n",
+		 SAMNAT_PWM_BITS, SAMNAT_PWM_OVERSAMPLE,
 		 READ_ONCE(samnat_pwm_dither) ? "enabled" : "disabled");
 	config.direction = DMA_MEM_TO_DEV;
 	config.dst_addr = chip->fifo_addr;

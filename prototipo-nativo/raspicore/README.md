@@ -155,16 +155,16 @@ de posição próxima de 10 ms; a redução observada de atraso depende de quant
 latência atual está nessa fila do VideoCore.
 
 Esses patches continuam usando o caminho VCHIQ/VideoCore do `snd-bcm2835`;
-eles não transferem o áudio por DMA controlado pelo Linux. O próximo estágio
-para DMA próprio é um driver ALSA experimental que reserve o PWM onboard, use
-o DREQ 5 do PWM e publique uma PCM estéreo independente. Esse driver precisa
-ser compilado contra o kernel exato do piCore e testado com a saída analógica
-antes de substituir o módulo atual. Até lá, os patches acima são a rota de
-fallback e podem ser removidos sem alterar o motor FluidSynth.
+eles não transferem o áudio por DMA controlado pelo Linux. A alternativa é o
+driver ALSA experimental SamNat, que reserva o PWM onboard, usa o DREQ 5 e
+publica uma PCM estéreo independente. Ele precisa ser compilado contra o kernel
+exato do piCore. Os patches acima continuam disponíveis como alternativa para
+o driver de firmware, sem alterar o motor FluidSynth.
 
 O protótipo de ALSA com acesso direto ao PWM e ao DMA está em
-[`pwm-dma/README.md`](pwm-dma/README.md). Ele fica desativado por padrão e exige
-compilação para o kernel piCore exato e medição física antes do uso contínuo.
+[`pwm-dma/README.md`](pwm-dma/README.md). Ele fica desativado por padrão no
+pacote. A variante MASH de 8 bits/8× teve resultado positivo na escuta do usuário;
+o README do driver contém os comandos de compilação, instalação e retorno.
 
 O build padrão de `SamNatSynth.tcz` não recompila o kernel. Aplique o patch à
 árvore exata do kernel piCore 6.1.68 e recompile `bcm2835-audio` usando a

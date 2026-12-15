@@ -29,9 +29,19 @@ static int median(const int *values, int count) {
     }
     return sorted[count / 2];
 }
-static int parse_calibration(const char *text, double *coefficients) {
+static int parse_calibration(const char *text, double *coefficients, int *rotation) {
     int count = 0;
     const char *cursor = text;
+    int saved_rotation = 90;
+    if (strncmp(cursor, "rotation=", 9) == 0) {
+        char *end = NULL;
+        errno = 0;
+        long value = strtol(cursor + 9, &end, 10);
+        if (end == cursor + 9 || errno || *end != ';' ||
+            (value != 0 && value != 90 && value != 180 && value != 270)) return 0;
+        saved_rotation = (int)value;
+        cursor = end + 1;
+    }
     while (count < 12) {
         char *end = NULL;
         errno = 0;
@@ -43,7 +53,19 @@ static int parse_calibration(const char *text, double *coefficients) {
         cursor++;
     }
     while (isspace((unsigned char)*cursor)) cursor++;
-    return (*cursor == '\0' && (count == 6 || count == 12)) ? count : 0;
+    if (*cursor != '\0' || (count != 6 && count != 12)) return 0;
+    if (rotation) *rotation = saved_rotation;
+    return count;
+}
+static int parse_rotation(const char *text, int fallback) {
+    if (!text || !*text) return fallback;
+    char *end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    while (end && isspace((unsigned char)*end)) end++;
+    if (end == text || errno || (end && *end) ||
+        (value != 0 && value != 90 && value != 180 && value != 270)) return fallback;
+    return (int)value;
 }
 static double map_axis(const double *coefficients, int polynomial, int nx, int ny) {
     if (!polynomial) return coefficients[0] * nx + coefficients[1] * ny + coefficients[2];
@@ -79,13 +101,19 @@ int main(int argc, char **argv) {
     int calibrationTouch = 0;
     double calibration[12] = {1, 0, 0, 0, 1, 0};
     int calibrationCount = 6;
+    int calibrationRotation = 90;
+    int displayRotation = parse_rotation(getenv("SAMNAT_DISPLAY_ROTATION"), 90);
+    int invertCalibration;
     const char *matrix = getenv("SAMNAT_TOUCH_MATRIX");
-    if (matrix && (calibrationCount = parse_calibration(matrix, calibration)) == 0) {
+    if (matrix && (calibrationCount = parse_calibration(matrix, calibration, &calibrationRotation)) == 0) {
         fprintf(stderr, "SamNat: matriz de calibração inválida; usando padrão\n");
         calibration[0]=1; calibration[1]=0; calibration[2]=0;
         calibration[3]=0; calibration[4]=1; calibration[5]=0;
         calibrationCount=6;
     }
+    invertCalibration = (displayRotation - calibrationRotation + 360) % 360 == 180;
+    fprintf(stderr, "SamNat: rotação display=%d°, calibração=%d°, inverter eixos=%s\n",
+        displayRotation, calibrationRotation, invertCalibration ? "sim" : "não");
     struct input_event ev;
     while (read(in, &ev, sizeof(ev)) == sizeof(ev)) {
         if (resyncing) {
@@ -117,10 +145,15 @@ int main(int argc, char **argv) {
                                 char calibrationText[512];
                                 if (fgets(calibrationText, sizeof(calibrationText), calibrationFileHandle)) {
                                     double updated[12] = {0};
-                                    int updatedCount = parse_calibration(calibrationText, updated);
+                                    int updatedRotation = calibrationRotation;
+                                    int updatedCount = parse_calibration(calibrationText, updated, &updatedRotation);
                                     if (updatedCount) {
                                         memcpy(calibration, updated, sizeof(calibration));
                                         calibrationCount = updatedCount;
+                                        calibrationRotation = updatedRotation;
+                                        invertCalibration = (displayRotation - calibrationRotation + 360) % 360 == 180;
+                                        fprintf(stderr, "SamNat: calibração recarregada em %d°; inverter eixos=%s\n",
+                                            calibrationRotation, invertCalibration ? "sim" : "não");
                                     }
                                 }
                                 fclose(calibrationFileHandle);
@@ -195,6 +228,10 @@ int main(int argc, char **argv) {
             double oy = map_axis(calibration + (polynomial ? 6 : 3), polynomial, nx, ny);
             int px = ox < 0 ? 0 : ox > 4095 ? 4095 : (int)ox;
             int py = oy < 0 ? 0 : oy > 4095 ? 4095 : (int)oy;
+            if (invertCalibration) {
+                px = 4095 - px;
+                py = 4095 - py;
+            }
             emit(out, EV_ABS, ABS_X, px); emit(out, EV_ABS, ABS_Y, py);
             if (down && !emittedDown) { emit(out, EV_KEY, BTN_LEFT, 1); emittedDown = 1; }
             if (!down && emittedDown) { emit(out, EV_KEY, BTN_LEFT, 0); emittedDown = 0; }

@@ -16,7 +16,35 @@ cat /proc/bus/input/devices 2>/dev/null | grep -Ei 'Name=|Handlers=|ADS7846|XPT2
 echo "=== áudio ALSA ==="
 /opt/samnat-synth/bin/aplay -l 2>&1 || true
 ls -l /dev/snd 2>/dev/null || true
+echo "=== placas e PCM registrados ==="
+cat /proc/asound/cards /proc/asound/pcm /proc/asound/devices 2>&1 || true
+echo "=== módulos de áudio/PWM/DMA carregados ==="
+grep -iE 'snd|sound|pwm|dma|bcm2835' /proc/modules 2>&1 || true
+echo "=== nó de device tree do driver SamNat ==="
+platform_found=0
+for entry in /sys/bus/platform/devices/*; do
+	[ -r "$entry/of_node/compatible" ] || continue
+	compatible=$(tr '\000' ' ' <"$entry/of_node/compatible" 2>/dev/null || true)
+	case "$compatible" in
+		*samnat,bcm2835-pwm-audio*)
+			platform_found=1
+			printf '%s compatible=%s driver=%s\n' "${entry##*/}" "$compatible" "$(readlink -f "$entry/driver" 2>/dev/null || printf 'não vinculado')"
+			;;
+	esac
+done
+[ "$platform_found" = 1 ] || echo 'nó platform SamNat não encontrado'
+echo "=== mensagens recentes do kernel sobre ALSA/PWM/DMA ==="
+dmesg 2>&1 | grep -iE 'samnat|pwm|dma|snd|alsa|bcm2835.*audio' | tail -n 100 || true
 echo "=== MIDI ALSA ==="
 /opt/samnat-synth/bin/aseqdump -l 2>&1 || true
 echo "=== FluidSynth empacotado ==="
 /opt/samnat-synth/bin/samnat-fluidsynth --version 2>&1 || /opt/samnat-synth/bin/fluidsynth --version 2>&1 || true
+TCE_DIR=$(readlink -f /etc/sysconfig/tcedir 2>/dev/null || true)
+if [ -n "$TCE_DIR" ]; then
+	DATA_ROOT="$TCE_DIR/samnat-synth-data"
+	for log_file in "$DATA_ROOT/logs/startup.log" "$DATA_ROOT/home/.samnat-synth/audio-worker.log"; do
+		[ -r "$log_file" ] || continue
+		echo "=== últimas linhas: $log_file ==="
+		tail -n 100 "$log_file"
+	done
+fi

@@ -145,6 +145,27 @@ atualização; o núcleo PCM consulta a posição atual mesmo se mais de um per�
 passou. Assim, reduzir o período configurado não aumenta artificialmente a
 frequência de notificações VCHIQ.
 
+O patch `0002-bcm2835-audio-limit-vchiq-queue.patch` limita também a fila
+pendente no serviço de áudio do VideoCore a dois períodos, sem reduzir o buffer
+visível de três períodos do ALSA. No perfil `320x3`, isso limita a fila remota
+a 640 frames (cerca de 14,5 ms a 44,1 kHz), em vez de permitir que ela alcance
+os 960 frames do buffer ALSA. O ponteiro continua avançando somente nas
+confirmações reais do VCHIQ. Esse limite é conservador para cobrir a atualização
+de posição próxima de 10 ms; a redução observada de atraso depende de quanto da
+latência atual está nessa fila do VideoCore.
+
+Esses patches continuam usando o caminho VCHIQ/VideoCore do `snd-bcm2835`;
+eles não transferem o áudio por DMA controlado pelo Linux. O próximo estágio
+para DMA próprio é um driver ALSA experimental que reserve o PWM onboard, use
+o DREQ 5 do PWM e publique uma PCM estéreo independente. Esse driver precisa
+ser compilado contra o kernel exato do piCore e testado com a saída analógica
+antes de substituir o módulo atual. Até lá, os patches acima são a rota de
+fallback e podem ser removidos sem alterar o motor FluidSynth.
+
+O protótipo de ALSA com acesso direto ao PWM e ao DMA está em
+[`pwm-dma/README.md`](pwm-dma/README.md). Ele fica desativado por padrão e exige
+compilação para o kernel piCore exato e medição física antes do uso contínuo.
+
 O build padrão de `SamNatSynth.tcz` não recompila o kernel. Aplique o patch à
 árvore exata do kernel piCore 6.1.68 e recompile `bcm2835-audio` usando a
 configuração e os símbolos (`Module.symvers`) desse kernel:
@@ -179,9 +200,9 @@ configuração anterior. O funcionamento e a calibração do toque precisam ser
 verificados com a tela conectada e alimentação adequada.
 
 No dispositivo, abra **Configurações > Tela · 270°** para testar a orientação
-invertida. O Pi reinicia e mostra um botão de confirmação por 10 segundos. Se
-270° não for confirmado, a configuração original é restaurada e o Pi reinicia
-em 90°. Um watchdog também restaura 90° caso o app não consiga iniciar.
+invertida. O Pi reinicia e mostra um botão de confirmação por 60 segundos. Se
+270° não for confirmado, a configuração original é restaurada e o Pi reinicia.
+Um watchdog também restaura a configuração anterior caso o app não consiga iniciar.
 
 ### Calibração do touch por pontos
 
@@ -198,6 +219,10 @@ registra o tamanho da tela, limites do dispositivo, posição de cada alvo em
  pixels, mediana de cada toque no dispositivo, coordenadas normalizadas,
 quantidade de amostras, matriz e erros em pixels. O relógio do piCore pode
 estar incorreto; use o nome e a ordem dos arquivos para distinguir as sessões.
+Cada matriz fica vinculada à rotação em que foi calibrada. Ao trocar entre
+90° e 270°, a ponte inverte os dois eixos da calibração antiga; uma calibração
+feita na orientação atual passa a ser usada sem inversão adicional. Matrizes
+antigas sem rotação são consideradas calibradas em 90°.
 
 Nove pontos ajustam o mapeamento e quatro pontos diferentes conferem o
 resultado. Para telas com resposta curva, o ajuste usa um modelo quadrático;

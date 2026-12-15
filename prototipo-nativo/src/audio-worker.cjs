@@ -58,6 +58,10 @@ let audioTestAssignments = null;
 let latencyWaiters = new Map();
 let latencyResultBuffer = '';
 
+function reportAudioDiagnostic(details) {
+  parentPort.postMessage({ type: 'audio-diagnostic', message: String(details) });
+}
+
 function handleLatencyResultLine(line) {
   const accepted = line.match(/^A (\d+)$/);
   const busy = line.match(/^B (\d+)$/);
@@ -92,6 +96,10 @@ function armLatencyProbe(probe, child) {
   });
 }
 
+reportAudioDiagnostic(`AUDIO WORKER BOOT: pid=${process.pid} kernel=${(() => {
+  try { return fs.readFileSync('/proc/sys/kernel/osrelease', 'utf8').trim(); }
+  catch (error) { return `unavailable (${error.message})`; }
+})()} period=${audioBufferSettings.periodSize}x${audioBufferSettings.periods} cpu-layout=${audioCpuLayoutId} alsa-config=${process.env.ALSA_CONFIG_PATH || '(default)'}`);
 parentPort.postMessage({ type: 'audio-stage', stage: 'Preparando FluidSynth nativo...' });
 
 function sameOutput(a, b) {
@@ -138,7 +146,11 @@ function onFluidStdout(child, chunk) {
   }
 
   startupPrompt = (startupPrompt + text).slice(-12000);
+  if (!shellIsReady) {
+    reportAudioDiagnostic(`FLUIDSYNTH STARTUP STDOUT: ${text.trim().slice(0, 2000) || '(empty chunk)'}`);
+  }
   if (isPrompt(startupPrompt)) {
+    reportAudioDiagnostic('FLUIDSYNTH STARTUP PROMPT RECEIVED');
     startupPrompt = '';
     resolveInitialShell();
   }
@@ -258,6 +270,7 @@ function audioDriverArgs(target) {
 async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
   const audio = audioDriverArgs(target);
   const cpuLayout = AUDIO_CPU_LAYOUTS[audioCpuLayoutId] || AUDIO_CPU_LAYOUTS['synth3-audio1'];
+  reportAudioDiagnostic(`ENGINE ATTEMPT BEGIN: backend=${audio.driver} device=${audio.device || '(default)'} label=${target.label} period=${bufferSettings.periodSize}x${bufferSettings.periods} sample-rate=${SAMPLE_RATE} cpu-layout=${audioCpuLayoutId}`);
   parentPort.postMessage({ type: 'midi-output-disabled' });
   lastAudioError = '';
   parentPort.postMessage({ type: 'audio-stage', stage: `Abrindo FluidSynth nativo em ${target.label}...` });
@@ -305,6 +318,7 @@ async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
   if (childEnv.SAMNAT_AUDIO_LIB_DIR) {
     childEnv.LD_LIBRARY_PATH = [childEnv.SAMNAT_AUDIO_LIB_DIR, childEnv.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter);
   }
+  reportAudioDiagnostic(`FLUIDSYNTH SPAWN: executable=${process.env.SAMNAT_FLUIDSYNTH_ENGINE || 'fluidsynth'} args=${JSON.stringify(args)} ALSA_CONFIG_PATH=${childEnv.ALSA_CONFIG_PATH || '(default)'} LD_LIBRARY_PATH=${childEnv.LD_LIBRARY_PATH || '(default)'}`);
   const child = spawn(process.env.SAMNAT_FLUIDSYNTH_ENGINE || 'fluidsynth', args, {
     stdio: meterEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
     env: childEnv
@@ -327,25 +341,33 @@ async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
   });
 
   const startupTimeout = setTimeout(() => {
+    reportAudioDiagnostic(`FLUIDSYNTH STARTUP TIMEOUT: backend=${audio.driver} device=${audio.device || '(default)'} elapsed=15000ms stderr=${fluidsynthStderr.trim() || '(empty)'}`);
     rejectInitialShell(new Error(`FluidSynth não abriu a saída em ${target.label} dentro de 15 segundos. ${fluidsynthStderr.trim()}`));
   }, 15000);
   child.stdout.on('data', chunk => onFluidStdout(child, chunk));
   child.stderr.on('data', chunk => {
     const text = chunk.toString();
     fluidsynthStderr = (fluidsynthStderr + text).slice(-4000);
-    if (/(?:error|failed|unable|cannot|could not).{0,120}(?:audio|pulseaudio|alsa|jack|sdl)|(?:audio|pulseaudio|alsa|jack|sdl).{0,120}(?:error|failed|unable|cannot|could not)|no such device/i.test(text)) {
+    const isAudioFailure = /(?:error|failed|unable|cannot|could not).{0,120}(?:audio|pulseaudio|alsa|jack|sdl)|(?:audio|pulseaudio|alsa|jack|sdl).{0,120}(?:error|failed|unable|cannot|could not)|no such device/i.test(text);
+    if (!shellIsReady || isAudioFailure) {
+      reportAudioDiagnostic(`FLUIDSYNTH STDERR${isAudioFailure ? ' AUDIO ERROR' : ' STARTUP'}: ${text.trim().slice(-3000) || '(empty chunk)'}`);
+    }
+    if (isAudioFailure) {
       audioDriverError = fluidsynthStderr.trim();
       lastAudioError = audioDriverError;
       if (reportOutputErrors) parentPort.postMessage({ type: 'audio-output-error', message: audioDriverError });
     }
   });
+  child.once('spawn', () => reportAudioDiagnostic(`FLUIDSYNTH PROCESS SPAWNED: pid=${child.pid || '(unknown)'}`));
   child.once('error', error => {
+    reportAudioDiagnostic(`FLUIDSYNTH PROCESS ERROR: ${error.message}`);
     const detail = new Error(`Não foi possível iniciar o FluidSynth nativo: ${error.message}`);
     rejectInitialShell(detail);
     if (fluidsynth === child) fluidsynth = null;
   });
   child.on('exit', (code, signal) => {
     const detail = fluidsynthStderr.trim();
+    reportAudioDiagnostic(`FLUIDSYNTH PROCESS EXIT: code=${code} signal=${signal || 'none'} stderr=${detail || '(empty)'}`);
     const error = new Error(`FluidSynth encerrou (código ${code}, ${signal || 'sem sinal'}). ${detail}`);
     lastAudioError = error.message;
     if (!shellIsReady) rejectInitialShell(error);
@@ -365,11 +387,15 @@ async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
     // The shell prompt can arrive just before FluidSynth reports that the
     // selected backend failed to open its audio device.
     await new Promise(resolve => setTimeout(resolve, 300));
-    if (audioDriverError) throw new Error(`FluidSynth iniciou, mas não abriu a saída ${target.label}: ${audioDriverError}`);
+    if (audioDriverError) {
+      reportAudioDiagnostic(`ENGINE ATTEMPT FAILED AFTER PROMPT: output=${target.label}; ALSA/driver stderr=${audioDriverError}`);
+      throw new Error(`FluidSynth iniciou, mas não abriu a saída ${target.label}: ${audioDriverError}`);
+    }
   } finally {
     clearTimeout(startupTimeout);
   }
 
+  reportAudioDiagnostic(`ENGINE ATTEMPT READY: backend=${audio.driver} output=${target.label} period=${bufferSettings.periodSize}x${bufferSettings.periods}`);
   reportOutputErrors = true;
   parentPort.postMessage({ type: 'ready', backend: audio.driver, label: target.label,
     periodSize: bufferSettings.periodSize, periods: bufferSettings.periods });
@@ -386,6 +412,7 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
       && /alsa|pcm|saída/i.test(directError.message);
     if (!isPiCoreOnboardPcm) throw directError;
 
+    reportAudioDiagnostic(`ALSA DIRECT OPEN FAILED: device=${target.device}; error=${directError.message}; trying plughw fallback`);
     const directDevice = target.device;
     const fallbackTarget = {
       ...target,
@@ -571,25 +598,33 @@ async function sendMidiBatch(commands) {
 }
 
 async function selectAudioDevice(target) {
-  if (!target || typeof target.device !== 'string' || !target.device.trim() || target.device.includes('\0')) return;
+  if (!target || typeof target.device !== 'string' || !target.device.trim() || target.device.includes('\0')) {
+    reportAudioDiagnostic(`AUDIO DEVICE REQUEST REJECTED: invalid target=${JSON.stringify(target)}`);
+    return;
+  }
   if (sameOutput(target, audioDevice)) {
+    reportAudioDiagnostic(`AUDIO DEVICE REQUEST: already open; output=${target.label} device=${target.sink || target.device}`);
     parentPort.postMessage({ type: 'ready', backend: target.sink ? 'pulseaudio' : 'alsa', label: target.label,
       periodSize: audioBufferSettings.periodSize, periods: audioBufferSettings.periods });
     parentPort.postMessage({ type: 'midi-output-ready' });
     return;
   }
   const assignments = [...channelPresets.entries()].map(([channel, part]) => [channel, { ...part }]);
+  reportAudioDiagnostic(`AUDIO DEVICE SWITCH BEGIN: target=${target.label} device=${target.sink || target.device} retained-soundfonts=${assignments.length}`);
   parentPort.postMessage({ type: 'midi-output-disabled' });
   await stopEngine();
+  reportAudioDiagnostic('AUDIO DEVICE SWITCH: previous FluidSynth process stopped');
   audioDevice = null;
   soundFonts.clear();
   channelPresets.clear();
   try {
     await startEngine(target);
     audioDevice = target;
+    reportAudioDiagnostic(`AUDIO DEVICE SWITCH READY: ${target.label} device=${target.sink || target.device}`);
   } catch (error) {
     lastAudioError = error.message;
     audioDevice = null;
+    reportAudioDiagnostic(`AUDIO DEVICE SWITCH FAILED: ${target.label}; ${error.stack || error.message}`);
     for (const [channel, part] of assignments) channelPresets.set(channel, part);
     parentPort.postMessage({ type: 'audio-output-error', message: error.message });
     await stopEngine();
@@ -609,7 +644,7 @@ async function selectAudioBufferProfile(profile) {
   const periodSize = Number(profile?.periodSize);
   const periods = Number(profile?.periods);
   const allowedSizes = [64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 896, 1024];
-  if (!allowedSizes.includes(periodSize) || ![2, 3, 4, 6, 16].includes(periods)) {
+  if (!allowedSizes.includes(periodSize) || ![1, 2, 3, 4, 6, 16].includes(periods)) {
     throw new Error('Configuração de buffer de áudio inválida.');
   }
   if (periodSize === audioBufferSettings.periodSize && periods === audioBufferSettings.periods) {
@@ -789,6 +824,7 @@ async function handleMessage(message) {
       return;
     }
     if (message.type === 'audio-device') {
+      reportAudioDiagnostic(`AUDIO DEVICE REQUEST: ${message.output?.label || '(no label)'} device=${message.output?.sink || message.output?.device || '(none)'}`);
       await selectAudioDevice(message.output);
       return;
     }
@@ -1036,6 +1072,7 @@ function requestAudioCpuLayout(layoutId) {
 }
 function enqueueMessage(message) {
   messageQueue = messageQueue.then(() => handleMessage(message)).catch(error => {
+    reportAudioDiagnostic(`WORKER OPERATION FAILED: type=${message.type} operation=${message.operation || 'none'} channel=${message.channel ?? 'none'} error=${error.stack || error.message}`);
     parentPort.postMessage({ type: 'error', operation: message.type, channel: message.channel, requestId: message.requestId, message: error.message });
   });
 }

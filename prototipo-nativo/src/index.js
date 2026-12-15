@@ -36,7 +36,7 @@ const AUDIO_BUFFER_PROFILES = [
     { id: 'stable', label: 'Estável · 512x4', periodSize: 512, periods: 4 },
     { id: 'safe', label: 'Muito estável · 1024x4', periodSize: 1024, periods: 4 },
   ...[64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 896, 1024]
-    .flatMap(periodSize => [2, 3, 4, 6].map(periods => ({
+    .flatMap(periodSize => [1, 2, 3, 4, 6].map(periods => ({
       id: `${periodSize}x${periods}`, label: `${periodSize}x${periods}`,
       periodSize, periods
     })))
@@ -110,8 +110,8 @@ function revertDisplayRotationAndReboot() {
     clearDisplayRotationPending();
     powerAction('reboot');
   } catch (error) {
-    if (displayRotationConfirmButton) displayRotationConfirmButton.setText(`Falha ao voltar para 90°: ${error.message}`);
-    picoreStartupLog(`falha ao restaurar rotação 90: ${error.message}`);
+    if (displayRotationConfirmButton) displayRotationConfirmButton.setText(`Falha ao restaurar configuração anterior: ${error.message}`);
+    picoreStartupLog(`falha ao restaurar configuração anterior do display: ${error.message}`);
   }
 }
 function requestDisplayRotation270() {
@@ -126,19 +126,42 @@ function requestDisplayRotation270() {
   }
   try {
     const original = fs.readFileSync(configFile, 'utf8');
-    const rotationLine = /^([ \t]*dtoverlay=tft35a,[^\r\n]*?\brotate=)(90|270)([^\r\n]*)$/m;
-    const match = original.match(rotationLine);
-    if (!match) throw new Error('Overlay tft35a com rotação 90° ou 270° não encontrado.');
-    if (match[2] === '270') {
+    // Raspberry Pi overlays usually use commas; some tft35a images use a
+    // colon after the overlay name. Keep either form, comments, and spacing.
+    const overlayLine = /^[ \t]*dtoverlay=(?:piscreen|tft35a)(?=$|[:,])[^\r\n]*$/gim;
+    const activeOverlays = original.match(overlayLine) || [];
+    if (!activeOverlays.length) throw new Error('Overlay piscreen ou tft35a não encontrado no config.txt.');
+    const has270Rotation = line => /(?:^|[:,])rotate=270(?=$|[:,\s#])/i.test(line);
+    if (activeOverlays.every(has270Rotation)) {
       status.setText('O display já está configurado para 270°.');
       return;
     }
     fs.mkdirSync(path.dirname(DISPLAY_ROTATION_PENDING_FILE), { recursive: true });
     fs.writeFileSync(DISPLAY_ROTATION_BACKUP_FILE, original);
     fs.writeFileSync(DISPLAY_ROTATION_PENDING_FILE, '270\n');
-    const updated = original.replace(rotationLine, (_line, prefix, _angle, suffix) => `${prefix}270${suffix}`);
+    const updated = original.replace(overlayLine, line => {
+      const parsed = line.match(/^([ \t]*dtoverlay=(?:piscreen|tft35a))([,:]?)(.*?)([ \t]*(?:#.*)?)$/i);
+      if (!parsed) return line;
+      const [, prefix, delimiter, parameters, trailing] = parsed;
+      const rotationParameter = /(^|[:,])rotate=\d+(?=$|[:,\s#])/i;
+      if (rotationParameter.test(parameters)) {
+        return `${prefix}${delimiter}${parameters.replace(rotationParameter, '$1rotate=270')}${trailing}`;
+      }
+      const separator = delimiter || ',';
+      const nextParameters = parameters
+        ? `${parameters},rotate=270`
+        : 'rotate=270';
+      return `${prefix}${separator}${nextParameters}${trailing}`;
+    });
+    const updatedOverlays = updated.match(overlayLine) || [];
+    if (!updatedOverlays.length || !updatedOverlays.every(has270Rotation)) {
+      throw new Error('Não consegui aplicar rotate=270 ao overlay do display.');
+    }
     writeDisplayBootConfig(configFile, updated);
-    status.setText('Reiniciando para testar a rotação 270°…');
+    if (fs.readFileSync(configFile, 'utf8') !== updated) {
+      throw new Error('A configuração gravada não corresponde à rotação 270°.');
+    }
+    status.setText('Reiniciando para testar a rotação 270°; confirme na tela em até 60 segundos…');
     powerAction('reboot');
   } catch (error) {
     clearDisplayRotationPending();
@@ -454,7 +477,7 @@ const startupChooseButton = button('Escolher timbre…', () => chooseStartupSoun
 startupChooseButton.setEnabled(false);
 startupLayout.addWidget(startupChooseButton);
 if (process.env.SAMNAT_PICORE === '1' && fs.existsSync(DISPLAY_ROTATION_PENDING_FILE)) {
-  displayRotationConfirmButton = button('Manter display em 270° · 10s', () => {
+  displayRotationConfirmButton = button('Manter display em 270° · 60s', () => {
     clearDisplayRotationPending();
     displayRotationConfirmButton.setText('Rotação 270° mantida');
     displayRotationConfirmButton.setEnabled(false);
@@ -473,7 +496,7 @@ function showStartupDialog() {
 }
 function startDisplayRotationConfirmation() {
   if (!displayRotationConfirmButton) return;
-  let remaining = 10;
+  let remaining = 60;
   displayRotationConfirmButton.setText(`Manter display em 270° · ${remaining}s`);
   displayRotationConfirmationTimer = setInterval(() => {
     remaining -= 1;
@@ -1057,6 +1080,34 @@ function writeAudioWorkerLog(details) {
   } catch { /* Keep diagnostics from disrupting audio startup. */ }
   return filename;
 }
+function captureAudioDeviceSnapshot(reason) {
+  const sections = [`ALSA PLATFORM SNAPSHOT: ${reason}`, `kernel=${(() => {
+    try { return fs.readFileSync('/proc/sys/kernel/osrelease', 'utf8').trim(); }
+    catch (error) { return `unavailable (${error.message})`; }
+  })()}`];
+  for (const filename of ['/proc/asound/cards', '/proc/asound/pcm', '/proc/asound/devices']) {
+    try { sections.push(`${filename}:\n${fs.readFileSync(filename, 'utf8').trim() || '(empty)'}`); }
+    catch (error) { sections.push(`${filename}: unavailable (${error.message})`); }
+  }
+  try {
+    const nodes = fs.readdirSync('/dev/snd').sort();
+    sections.push(`/dev/snd: ${nodes.length ? nodes.join(', ') : '(empty)'}`);
+  } catch (error) { sections.push(`/dev/snd: unavailable (${error.message})`); }
+  try {
+    const modules = fs.readFileSync('/proc/modules', 'utf8').split(/\r?\n/)
+      .filter(line => /snd|sound|pwm|dma|bcm2835/i.test(line));
+    sections.push(`/proc/modules (audio/PWM/DMA):\n${modules.join('\n') || '(no matching modules)'}`);
+  } catch (error) { sections.push(`/proc/modules: unavailable (${error.message})`); }
+  const kernelLog = spawnSync('dmesg', [], { encoding: 'utf8', timeout: 2500 });
+  if (kernelLog.error || kernelLog.status !== 0) {
+    sections.push(`dmesg: ${kernelLog.error?.message || `exit=${kernelLog.status}`} ${kernelLog.stderr || ''}`.trim());
+  } else {
+    const lines = kernelLog.stdout.split(/\r?\n/)
+      .filter(line => /samnat|pwm|dma|snd|alsa|bcm2835.*audio/i.test(line));
+    sections.push(`dmesg (audio/PWM/DMA, últimas 100 linhas):\n${lines.slice(-100).join('\n') || '(no matching kernel messages)'}`);
+  }
+  writeAudioWorkerLog(sections.join('\n'));
+}
 function requestAudioOutput(output) {
   if (audioWorkerOnline) worker.postMessage({ type: 'audio-device', output });
   else pendingAudioOutput = output;
@@ -1078,7 +1129,7 @@ function armAudioStartupWatchdog() {
 worker.on('online', () => {
   audioWorkerOnline = true;
   audioWorkerFailure = null;
-  writeAudioWorkerLog('WORKER ONLINE');
+  writeAudioWorkerLog(`WORKER ONLINE: pid=${worker.threadId} period=${selectedAudioBufferProfile().periodSize}x${selectedAudioBufferProfile().periods} cpu-layout=${audioCpuLayoutId} picore=${process.env.SAMNAT_PICORE === '1'}`);
   const output = pendingAudioOutput;
   pendingAudioOutput = null;
   audioStartupStage = output
@@ -1355,7 +1406,7 @@ settingsMenuItem('Controladores MIDI', 'midi', 'Escolher e atualizar os controla
   setTimeout(openMidiSettingsDialog, 100);
 });
 if (COMPACT_UI && process.env.SAMNAT_PICORE === '1') {
-  settingsMenuItem('Tela · 270°', 'monitor', 'Reiniciar para testar 270°; confirme em 10 segundos ou volta para 90°', () => {
+  settingsMenuItem('Tela · 270°', 'monitor', 'Reiniciar para testar 270°; confirme em 60 segundos ou volta à configuração anterior', () => {
     closeSettingsMenu();
     setTimeout(requestDisplayRotation270, 100);
   });
@@ -1669,6 +1720,7 @@ function startAudioOutputTest(output) {
   const args = pulseSink
     ? ['--playback', '--raw', '--format=s16le', '--rate=44100', '--channels=2', '--device', output.sink]
     : ['-D', output.device, '-t', 'raw', '-f', 'S16_LE', '-r', '44100', '-c', '2', '-'];
+  writeAudioWorkerLog(`ALSA TEST BEGIN: backend=${backend} command=${command} args=${JSON.stringify(args)} output=${output.label}`);
   const frames = 44100 * 1.25;
   const pcm = Buffer.alloc(frames * 4);
   const fadeFrames = 1102;
@@ -1707,6 +1759,8 @@ function startAudioOutputTest(output) {
     const result = code === 0 && !timedOut
       ? `Teste por ${backend} terminou sem erro em ${output.label}. Se ficou mudo, a rota abriu; confira mixer/saída física.`
       : `Falha no teste direto por ${backend} em ${output.label} (código ${code === null ? 1 : code}): ${detail || `${signal || command} terminou sem detalhes.`}`;
+    writeAudioWorkerLog(`ALSA TEST ${code === 0 && !timedOut ? 'EXIT OK' : 'EXIT ERROR'}: code=${code} signal=${signal || 'none'} timeout=${timedOut} output=${output.label} detail=${detail || error || '(empty)'}`);
+    captureAudioDeviceSnapshot(`após teste ALSA em ${output.label}`);
     finishAudioTest(result);
   };
   watchdog = setTimeout(() => {
@@ -1725,37 +1779,62 @@ function startAudioOutputTest(output) {
   tester.stderr.on('data', captureOutput);
   tester.stdin.on('error', error => { outputText = `${outputText}\npipe: ${error.message}`.slice(-1200); });
   tester.on('spawn', () => {
+    writeAudioWorkerLog(`ALSA TEST PROCESS SPAWNED: command=${command} pid=${tester.pid || '(unknown)'}`);
     setAudioTestStatus(`Reproduzindo 440 Hz por 1,25 s via ${backend} em ${output.label}.`);
     tester.stdin.end(pcm);
   });
-  tester.on('error', error => finish(1, null, `Não foi possível iniciar ${command}: ${error.message}`));
+  tester.on('error', error => {
+    writeAudioWorkerLog(`ALSA TEST SPAWN ERROR: ${error.stack || error.message}`);
+    finish(1, null, `Não foi possível iniciar ${command}: ${error.message}`);
+  });
   tester.on('exit', (code, signal) => finish(code, signal, null));
 }
 function detectAudioDevices() {
   const devices = [];
   const alsa = spawnSync('aplay', ['-l'], { encoding: 'utf8', timeout: 4000, env: audioProcessEnv() });
+  writeAudioWorkerLog([
+    `ALSA ENUMERATION: command=aplay -l status=${alsa.status} signal=${alsa.signal || 'none'}`,
+    `spawn-error=${alsa.error?.message || 'none'}`,
+    `stdout:\n${(alsa.stdout || '').trim().slice(-5000) || '(empty)'}`,
+    `stderr:\n${(alsa.stderr || '').trim().slice(-3000) || '(empty)'}`
+  ].join('\n'));
   if (!alsa.error && alsa.status === 0) {
     const pattern = /^card\s+(\d+):\s+[^[]+\[([^\]]+)\],\s+device\s+(\d+):\s+[^[]+\[([^\]]+)\]/gm;
     for (const match of alsa.stdout.matchAll(pattern)) {
       const [, card, cardName, device, deviceName] = match;
-      const directPiCorePcm = process.env.SAMNAT_PICORE === '1' && /bcm2835/i.test(`${cardName} ${deviceName}`);
+      const directPiCorePcm = process.env.SAMNAT_PICORE === '1'
+        && /bcm2835|samnat.*pwm/i.test(`${cardName} ${deviceName}`);
       devices.push({
         label: `ALSA · ${cardName} · ${deviceName} (${card},${device})`,
-        // piCore sends native 44.1 kHz S16_LE stereo directly to the
-        // bcm2835 PCM. Keep plug conversion for other devices such as USB DACs.
+        // The onboard BCM2835 PCM and the experimental SamNat PWM/DMA PCM
+        // accept native 44.1 kHz S16_LE stereo. Keep plug conversion for USB DACs.
         device: `${directPiCorePcm ? 'hw' : 'plughw'}:${card},${device}`,
         env: {}
       });
+      writeAudioWorkerLog(`ALSA DEVICE DETECTED: card=${card} device=${device} card-name=${cardName} pcm-name=${deviceName} selected-access=${directPiCorePcm ? 'hw' : 'plughw'}`);
     }
-    // On the embedded laptop, the analog ALC257 device drives the built-in
-    // speakers and headphone jack. Prefer it over HDMI during first startup.
-    devices.sort((a, b) => Number(/ALC257|analog/i.test(b.label)) - Number(/ALC257|analog/i.test(a.label)));
+    // Prefer the experimental direct PWM/DMA card when it is enabled on piCore.
+    // On laptops, prefer the analog ALC257 device over HDMI during startup.
+    devices.sort((a, b) => {
+      if (process.env.SAMNAT_PICORE === '1') {
+        const pwmPriority = Number(/SamNat PWM/i.test(b.label)) - Number(/SamNat PWM/i.test(a.label));
+        if (pwmPriority) return pwmPriority;
+      }
+      return Number(/ALC257|analog/i.test(b.label)) - Number(/ALC257|analog/i.test(a.label));
+    });
   }
 
   const sinks = spawnSync('pactl', ['list', 'short', 'sinks'], { encoding: 'utf8', timeout: 2500, env: audioProcessEnv() });
+  writeAudioWorkerLog([
+    `PULSE ENUMERATION: command=pactl list short sinks status=${sinks.status} signal=${sinks.signal || 'none'}`,
+    `spawn-error=${sinks.error?.message || 'none'}`,
+    `stdout:\n${(sinks.stdout || '').trim().slice(-3000) || '(empty)'}`,
+    `stderr:\n${(sinks.stderr || '').trim().slice(-1500) || '(empty)'}`
+  ].join('\n'));
   if (!sinks.error && sinks.status === 0) {
     const defaultSinkResult = spawnSync('pactl', ['get-default-sink'], { encoding: 'utf8', timeout: 1500, env: audioProcessEnv() });
     const defaultSink = !defaultSinkResult.error && defaultSinkResult.status === 0 ? defaultSinkResult.stdout.trim() : '';
+    writeAudioWorkerLog(`PULSE DEFAULT SINK: status=${defaultSinkResult.status} error=${defaultSinkResult.error?.message || 'none'} sink=${defaultSink || '(none)'}`);
     const pulseDevices = sinks.stdout.split(/\r?\n/).filter(Boolean).map(line => {
       const fields = line.split(/\s+/);
       const sink = fields[1];
@@ -1764,6 +1843,7 @@ function detectAudioDevices() {
     devices.unshift(...pulseDevices);
     devices.sort((a, b) => Number(b.sink === defaultSink) - Number(a.sink === defaultSink));
   }
+  writeAudioWorkerLog(`AUDIO ENUMERATION RESULT: ${devices.length ? devices.map(item => `${item.label} => ${item.device}`).join(' | ') : 'no ALSA/PulseAudio output detected'}`);
   return devices;
 }
 function refreshAudioDevices() {
@@ -1778,6 +1858,7 @@ function refreshAudioDevices() {
   audioDeviceList.setEnabled(audioDevices.length > 0);
   testAudioButton.setEnabled(audioDevices.length > 0);
   if (preferred) {
+    writeAudioWorkerLog(`AUDIO OUTPUT SELECTED: ${preferred.label}; backend=${preferred.sink ? 'pulseaudio' : 'alsa'} device=${preferred.sink || preferred.device}`);
     audioReady = false;
     audioStartupStage = audioWorkerOnline
       ? `Solicitando ao motor local a abertura de ${preferred.label}...`
@@ -1787,6 +1868,8 @@ function refreshAudioDevices() {
   }
   else {
     audioStartupStage = 'Nenhuma saída real encontrada no ALSA ou PulseAudio/PipeWire.';
+    writeAudioWorkerLog('AUDIO OUTPUT SELECTION: no output was selected after enumeration');
+    captureAudioDeviceSnapshot('nenhuma saída encontrada durante a enumeração');
     clearTimeout(audioStartupTimer);
     status.setText(audioStartupStage);
     audioDialogStatus.setText(audioStartupStage);
@@ -3080,6 +3163,8 @@ function findSceneForMidiTrigger(type, channel, data1, inputId) {
     (!scene.midiTrigger.inputId || scene.midiTrigger.inputId === inputId));
 }
 function handleSceneMidiEvent(command, channel, data1, value, inputId) {
+  // CC 10 belongs to DATA-knob navigation and must never launch or learn a scene.
+  if (command === 0xb0 && data1 === MIDI_SELECT_NAV_CC) return false;
   const learningType = command === 0x90 && value > 0 ? 'note' : command === 0xb0 ? 'cc' : null;
   if (pendingSceneMidiLearn && learningType) {
     saveSceneMidiTrigger(pendingSceneMidiLearn, {
@@ -3127,8 +3212,8 @@ function handleMidiMessage(inputId, bytes) {
     setMidiSystemVolume(value);
     return;
   }
-  if (handleSceneMidiEvent(command, midiChannel, note, value, inputId)) return;
   if (command === 0xb0 && navigateActiveSelectFromMidi(inputId, midiChannel, note, value)) return;
+  if (handleSceneMidiEvent(command, midiChannel, note, value, inputId)) return;
   const channel = midiChannel % CHANNELS;
   const targetSlots = routedSlotsForMidi(inputId, midiChannel);
   const channels = targetSlots.filter(slot => slot.loaded && slot.volume > 0).map(slot => slot.channel);
@@ -3201,7 +3286,17 @@ function connectMidi(silent = false) {
 function readScenes() {
   try {
     const scenes = JSON.parse(fs.readFileSync(SCENE_FILE, 'utf8'));
-    return Array.isArray(scenes) ? scenes : [];
+    if (!Array.isArray(scenes)) return [];
+    let removedReservedTrigger = false;
+    for (const scene of scenes) {
+      const trigger = scene?.midiTrigger;
+      if (trigger?.type?.toLowerCase() === 'cc' && Number(trigger.data1) === MIDI_SELECT_NAV_CC) {
+        scene.midiTrigger = null;
+        removedReservedTrigger = true;
+      }
+    }
+    if (removedReservedTrigger) writeScenes(scenes);
+    return scenes;
   } catch (_) { return []; }
 }
 function resolveBundledSoundFont(relativePath) {
@@ -3528,10 +3623,12 @@ function startTouchCalibration() {
       const fitPoints = samples.filter(p => p.phase === 'fit');
       const validationPoints = samples.filter(p => p.phase === 'validate');
       const matrix = touchCalibration.fit(fitPoints, width, height);
+      const displayRotationValue = Number(process.env.SAMNAT_DISPLAY_ROTATION);
+      const calibrationRotation = [0, 90, 180, 270].includes(displayRotationValue) ? displayRotationValue : 90;
       const fitErrors = fitPoints.map(p => touchCalibration.errorPixels(p, matrix, width, height));
       const validationErrors = validationPoints.map(p => touchCalibration.errorPixels(p, matrix, width, height));
       const maxFit = Math.max(...fitErrors), maxValidation = Math.max(...validationErrors);
-      log({ event: 'result', matrix, fitErrorsPx: fitErrors, validationErrorsPx: validationErrors, maxFitPx: maxFit, maxValidationPx: maxValidation });
+      log({ event: 'result', rotation: calibrationRotation, matrix, fitErrorsPx: fitErrors, validationErrorsPx: validationErrors, maxFitPx: maxFit, maxValidationPx: maxValidation });
       if (maxFit > 45 || maxValidation > 30) {
         const worstFit = fitErrors.indexOf(maxFit) + 1;
         const worstValidation = validationErrors.indexOf(maxValidation) + 1;
@@ -3540,7 +3637,7 @@ function startTouchCalibration() {
       if (fs.existsSync(destination)) fs.copyFileSync(destination, `${logFile}.previous-matrix`);
       const temporary = `${destination}.tmp-${process.pid}`;
       try {
-        fs.writeFileSync(temporary, matrix.map(n => n.toFixed(8)).join(',') + '\n');
+        fs.writeFileSync(temporary, `rotation=${calibrationRotation};${matrix.map(n => n.toFixed(8)).join(',')}\n`);
         fs.renameSync(temporary, destination);
       } catch (error) { try { fs.unlinkSync(temporary); } catch (_) {} throw error; }
       try { fs.writeFileSync('/tmp/samnat-touch-calibration-reload', `${process.pid}\n`); }
@@ -3835,6 +3932,10 @@ function installCompactUi() {
 }
 
 worker.on('message', message => {
+  if (message.type === 'audio-diagnostic') {
+    writeAudioWorkerLog(message.message);
+    return;
+  }
   if (message.type === 'midi-file-ready') {
     midiSequencePreparing = false;
     midiSequencePreparedFile = midiSequenceFile;
@@ -3971,6 +4072,8 @@ worker.on('message', message => {
   }
   if (message.type === 'audio-stage') {
     audioStartupStage = message.stage;
+    writeAudioWorkerLog(`AUDIO STAGE: ${message.stage}`);
+    picoreStartupLog(`audio stage: ${message.stage}`);
     status.setText(message.stage);
     audioDialogStatus.setText(message.stage);
     if (!startupDialogReleased) setStartupProgress(message.stage, 5);
@@ -3982,6 +4085,8 @@ worker.on('message', message => {
     slots.forEach(slot => rows[slot.channel].modulation.setEnabled(false));
     audioStartupStage = `Erro ao abrir áudio: ${message.message}`;
     writeAudioWorkerLog(`AUDIO OUTPUT ERROR: ${message.message}`);
+    captureAudioDeviceSnapshot('FluidSynth/ALSA informou falha ao abrir a saída');
+    picoreStartupLog(`falha ao abrir saída ALSA: ${message.message}`);
     clearTimeout(audioStartupTimer);
     status.setText(audioStartupStage);
     audioDialogStatus.setText(audioStartupStage);
@@ -4001,6 +4106,7 @@ worker.on('message', message => {
     const bufferText = `${message.periodSize || selectedAudioBufferProfile().periodSize}×${message.periods || selectedAudioBufferProfile().periods}`;
     setStartupProgress(`FluidSynth pronto em ${message.label} · buffer ${bufferText}.`, 20);
     writeAudioWorkerLog(`AUDIO READY: ${message.backend} ${message.label}`);
+    captureAudioDeviceSnapshot(`saída aberta: ${message.backend} ${message.label}`);
     picoreStartupLog(`saída de áudio pronta (${message.backend} ${message.label})`);
     clearTimeout(audioStartupTimer);
     status.setText(audioDevices.length

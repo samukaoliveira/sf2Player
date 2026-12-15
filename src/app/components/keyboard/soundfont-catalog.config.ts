@@ -54,6 +54,36 @@ export const SOUNDFONT_CATALOGO: SoundFontOpcao[] = [
     categoria: "Pianos"
   },
   {
+    nome: "SamNat Grand",
+    arquivo: soundfontUrl("SamNat Grand - mini.sf2"),
+    categoria: "Pianos"
+  },
+  {
+    nome: "Full Concert Grand V3",
+    arquivo: soundfontUrl("FullConcertGrandV3.sf2"),
+    categoria: "Pianos"
+  },
+  {
+    nome: "Nord Piano 5",
+    arquivo: soundfontUrl("NORD PIANO 5.sf2"),
+    categoria: "Pianos"
+  },
+  {
+    nome: "S90ES",
+    arquivo: soundfontUrl("S90ES.sf2"),
+    categoria: "Pianos"
+  },
+  {
+    nome: "SS Steinway",
+    arquivo: soundfontUrl("SS Steinway.sf2"),
+    categoria: "Pianos"
+  },
+  {
+    nome: "Yamaha Upright Lite",
+    arquivo: soundfontUrl("Yamaha Upright Lite.sf2"),
+    categoria: "Pianos"
+  },
+  {
     nome: "Grand Upright N",
     arquivo: soundfontUrl("Grand_Upright__N.sf2"),
     categoria: "Pianos"

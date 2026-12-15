@@ -1,0 +1,17 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2837";
+
+	fragment@0 {
+		target = <&pwm>;
+		__overlay__ {
+			compatible = "samnat,bcm2835-pwm-audio";
+			/* BCM2835 DMA: DREQ 5, normal priority 8, panic priority 15. */
+			dmas = <&dma 0x00f80005>;
+			dma-names = "tx";
+			status = "okay";
+		};
+	};
+};

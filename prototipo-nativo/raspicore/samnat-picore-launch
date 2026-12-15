@@ -20,6 +20,61 @@ boot_mark() {
 	read -r uptime _ </proc/uptime
 	printf '[boot +%ss] %s\n' "$uptime" "$1"
 }
+load_audio_module() {
+	module_name=$1
+	if modprobe "$module_name" >>"$LOG" 2>&1; then
+		boot_mark "modprobe $module_name: OK"
+	else
+		module_status=$?
+		boot_mark "modprobe $module_name: FALHOU (código $module_status)"
+	fi
+}
+audio_module_snapshot() {
+	boot_mark "diagnóstico de áudio: $1"
+	printf 'kernel: ' >>"$LOG"
+	uname -a >>"$LOG" 2>&1
+	if [ -n "$BOOT_CONFIG" ] && [ -r "$BOOT_CONFIG" ]; then
+		printf '%s\n' 'config.txt (áudio/PWM):' >>"$LOG"
+		grep -nE '^[[:space:]]*(dtparam=audio|dtoverlay=samnat-pwm-audio)' "$BOOT_CONFIG" >>"$LOG" 2>&1 || printf '%s\n' '(nenhuma linha ativa de áudio/PWM encontrada)' >>"$LOG"
+		overlay_file="$(dirname "$BOOT_CONFIG")/overlays/samnat-pwm-audio.dtbo"
+		if [ -r "$overlay_file" ]; then
+			printf 'overlay presente: %s (%s bytes)\n' "$overlay_file" "$(wc -c <"$overlay_file")" >>"$LOG"
+		else
+			printf 'overlay ausente: %s\n' "$overlay_file" >>"$LOG"
+		fi
+	else
+		printf 'config.txt não encontrado: %s\n' "${BOOT_CONFIG:-caminho desconhecido}" >>"$LOG"
+	fi
+	printf '%s\n' 'módulos do kernel relacionados:' >>"$LOG"
+	grep -iE '(^|_)(snd|sound|pwm|dma|bcm2835)' /proc/modules >>"$LOG" 2>&1 || printf '%s\n' '(nenhum módulo correspondente em /proc/modules)' >>"$LOG"
+	printf '%s\n' 'dispositivos ALSA (/proc/asound/cards):' >>"$LOG"
+	if [ -r /proc/asound/cards ]; then cat /proc/asound/cards >>"$LOG"; else printf '%s\n' '(arquivo ausente)' >>"$LOG"; fi
+	printf '%s\n' 'nós /dev/snd:' >>"$LOG"
+	if [ -d /dev/snd ]; then ls -l /dev/snd >>"$LOG" 2>&1; else printf '%s\n' '(/dev/snd ausente)' >>"$LOG"; fi
+	printf '%s\n' 'nós platform do overlay SamNat PWM:' >>"$LOG"
+	platform_match=0
+	for platform_device in /sys/bus/platform/devices/*; do
+		compatible_file="$platform_device/of_node/compatible"
+		[ -r "$compatible_file" ] || continue
+		compatible=$(tr '\000' ' ' <"$compatible_file" 2>/dev/null || true)
+		case "$compatible" in
+			*samnat,bcm2835-pwm-audio*)
+				platform_match=1
+				printf '%s compatible=%s driver=%s\n' "${platform_device##*/}" "$compatible" "$(readlink -f "$platform_device/driver" 2>/dev/null || printf 'não vinculado')" >>"$LOG"
+				;;
+		esac
+	done
+	[ "$platform_match" = 1 ] || printf '%s\n' '(nó platform SamNat não encontrado)' >>"$LOG"
+	if command -v aplay >/dev/null 2>&1; then
+		printf '%s\n' 'aplay -l:' >>"$LOG"
+		if aplay -l >>"$LOG" 2>&1; then :; else aplay_status=$?; printf 'aplay -l encerrou com código %s\n' "$aplay_status" >>"$LOG"; fi
+	else
+		printf '%s\n' 'aplay não encontrado no PATH' >>"$LOG"
+	fi
+	printf '%s\n' 'mensagens recentes do kernel (áudio/PWM/DMA):' >>"$LOG"
+	dmesg 2>&1 | grep -iE 'samnat|pwm|dma|snd|alsa|bcm2835.*audio' | tail -n 80 >>"$LOG" || true
+	boot_mark "fim do diagnóstico de áudio: $1"
+}
 boot_mark 'launcher iniciado'
 governor_count=0
 for governor in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
@@ -38,18 +93,41 @@ if [ "$governor_count" -eq 0 ]; then
 fi
 boot_mark "governador de CPU em desempenho aplicado a $governor_count política(s)"
 BOOT_CONFIG=${SAMNAT_DISPLAY_BOOT_CONFIG:-}
+if [ -z "$BOOT_CONFIG" ]; then
+	case "$TCE_DIR" in
+		/mnt/mmcblk0p2/tce) candidate=/mnt/mmcblk0p1/config.txt ;;
+		/mnt/sda2/tce) candidate=/mnt/sda1/config.txt ;;
+		/mnt/sdb2/tce) candidate=/mnt/sdb1/config.txt ;;
+		*) candidate= ;;
+	esac
+	[ -n "$candidate" ] && [ -f "$candidate" ] && BOOT_CONFIG=$candidate
+fi
 for candidate in /mnt/mmcblk0p1/config.txt /mnt/sda1/config.txt /mnt/sdb1/config.txt; do
 	[ -n "$BOOT_CONFIG" ] && break
 	[ -f "$candidate" ] && BOOT_CONFIG=$candidate
 done
 export SAMNAT_DISPLAY_BOOT_CONFIG="$BOOT_CONFIG"
+DISPLAY_ROTATION=90
+if [ -n "$BOOT_CONFIG" ] && [ -r "$BOOT_CONFIG" ]; then
+	if grep -Eq '^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:)[^#]*rotate=270([,:[:space:]#]|$)' "$BOOT_CONFIG"; then
+		DISPLAY_ROTATION=270
+	elif grep -Eq '^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:)[^#]*rotate=90([,:[:space:]#]|$)' "$BOOT_CONFIG"; then
+		DISPLAY_ROTATION=90
+	elif grep -Eq '^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:)[^#]*rotate=180([,:[:space:]#]|$)' "$BOOT_CONFIG"; then
+		DISPLAY_ROTATION=180
+	elif grep -Eq '^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:)[^#]*rotate=0([,:[:space:]#]|$)' "$BOOT_CONFIG"; then
+		DISPLAY_ROTATION=0
+	fi
+fi
+export SAMNAT_DISPLAY_ROTATION="$DISPLAY_ROTATION"
+boot_mark "rotação do display=${DISPLAY_ROTATION}°; config=${BOOT_CONFIG:-não encontrado}"
 export SAMNAT_DISPLAY_ROTATION_PENDING_FILE="$DATA_ROOT/display-rotation-pending"
 export SAMNAT_DISPLAY_ROTATION_BACKUP_FILE="$DATA_ROOT/display-config-before-270.txt"
 if [ -n "$BOOT_CONFIG" ] && [ -f "$SAMNAT_DISPLAY_ROTATION_PENDING_FILE" ] && [ -f "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE" ]; then
-	# The UI offers a 10-second confirmation. This longer watchdog restores 90°
-	# if the app or framebuffer cannot start, so a bad test cannot strand the panel.
+	# The UI offers a 60-second confirmation. This watchdog restores the previous
+	# config if the app or framebuffer cannot start, so a bad test cannot strand the panel.
 	(
-		sleep 120
+		sleep 240
 		[ -f "$SAMNAT_DISPLAY_ROTATION_PENDING_FILE" ] || exit 0
 		[ -f "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE" ] || exit 0
 		mount -o remount,rw "$(dirname "$BOOT_CONFIG")" || exit 1
@@ -98,10 +176,37 @@ for backlight in /sys/class/backlight/*; do
 done
 [ "$backlight_found" = 1 ] || echo 'SamNat: controle de brilho do LCD não disponível em /sys/class/backlight.'
 
+PWM_AUDIO_MODULE="$DATA_ROOT/kernel/snd-samnat-pwm-audio.ko"
+boot_mark "iniciando diagnóstico/carregamento de áudio; kernel=$(uname -r); módulo próprio=$PWM_AUDIO_MODULE"
+audio_module_snapshot 'antes de carregar os módulos'
 for module in snd_bcm2835 snd_seq snd_seq_midi snd_usb_audio; do
-	modprobe "$module" 2>/dev/null || true
+	load_audio_module "$module"
 done
+if [ -f "$PWM_AUDIO_MODULE" ]; then
+	printf 'módulo PWM/DMA: %s (%s bytes)\n' "$PWM_AUDIO_MODULE" "$(wc -c <"$PWM_AUDIO_MODULE")" >>"$LOG"
+	if command -v modinfo >/dev/null 2>&1; then
+		modinfo "$PWM_AUDIO_MODULE" 2>&1 | grep -E '^(filename|vermagic|depends):' >>"$LOG" || true
+	else
+		printf '%s\n' 'modinfo não disponível; a validação de vermagic ocorrerá em insmod' >>"$LOG"
+	fi
+	for module in snd_pcm bcm2835_dma dmaengine; do
+		load_audio_module "$module"
+	done
+	if grep -q '^snd_samnat_pwm_audio ' /proc/modules 2>/dev/null; then
+		boot_mark 'módulo ALSA PWM/DMA próprio já estava carregado'
+	elif insmod "$PWM_AUDIO_MODULE" >>"$LOG" 2>&1; then
+		boot_mark 'insmod do módulo ALSA PWM/DMA próprio: OK'
+	else
+		module_status=$?
+		boot_mark "insmod do módulo ALSA PWM/DMA próprio: FALHOU (código $module_status)"
+	fi
+	boot_mark 'aguardando probe do driver PWM/DMA'
+	sleep 1
+else
+	boot_mark "módulo ALSA PWM/DMA próprio AUSENTE: $PWM_AUDIO_MODULE"
+fi
 boot_mark 'módulos de áudio processados'
+audio_module_snapshot 'depois de carregar os módulos e executar o probe'
 
 SF_DIR="$HOME/.samnat-synth/soundfonts"
 mkdir -p "$DATA_ROOT/soundfonts" "$HOME/.samnat-synth" "$SF_DIR"

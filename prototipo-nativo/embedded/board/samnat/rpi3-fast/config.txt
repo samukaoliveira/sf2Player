@@ -1,0 +1,9 @@
+arm_64bit=1
+kernel=Image
+disable_splash=1
+disable_overscan=1
+disable_fw_kms_setup=1
+gpu_mem=16
+dtparam=spi=on
+dtoverlay=piscreen,drm,rotate=90,speed=16000000
+dtparam=audio=on

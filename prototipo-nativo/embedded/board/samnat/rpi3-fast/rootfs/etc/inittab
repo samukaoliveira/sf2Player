@@ -1,0 +1,5 @@
+::sysinit:/usr/local/sbin/samnat-init
+tty1::respawn:/usr/local/bin/samnat-session
+tty2::askfirst:/sbin/getty -L tty2 0 vt100
+::shutdown:/bin/sync
+::shutdown:/bin/umount -a -r

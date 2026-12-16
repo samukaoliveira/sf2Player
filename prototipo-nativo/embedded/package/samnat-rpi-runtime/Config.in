@@ -1,0 +1,7 @@
+config BR2_PACKAGE_SAMNAT_RPI_RUNTIME
+	bool "SamNat Raspberry Pi runtime helpers"
+	depends on BR2_PACKAGE_FLUIDSYNTH
+	depends on BR2_PACKAGE_FLUIDSYNTH_ALSA_LIB
+	help
+	  Build the native FluidSynth adapter, audio meter and touchscreen bridge
+	  used by the Raspberry Pi application.

@@ -1,0 +1,32 @@
+From: SamNat Synth <samnat-synth@localhost>
+Subject: [PATCH] bcm2835-audio: permit 5 ms playback periods
+
+The bcm2835 PCM driver currently constrains playback periods to at least
+10 ms, matching the approximate VCHIQ position-update interval. Lower that
+constraint to 5 ms. ALSA needs only one period notification per VCHIQ update;
+the PCM core reads the latest pointer even if multiple periods elapsed.
+
+The playback descriptor's 1 KiB minimum also needs to be lowered: with 44.1
+kHz stereo S16_LE, 1 KiB forces 256 frames even after lowering the time limit.
+An 896-byte minimum plus the driver's 16-byte transfer alignment permits 224
+frames (5.08 ms).
+--- a/drivers/staging/vc04_services/bcm2835-audio/bcm2835-pcm.c
++++ b/drivers/staging/vc04_services/bcm2835-audio/bcm2835-pcm.c
+@@ -20,7 +20,7 @@
+ 	.channels_min = 1,
+ 	.channels_max = 8,
+ 	.buffer_bytes_max = 512 * 1024,
+-	.period_bytes_min = 1 * 1024,
++	.period_bytes_min = 56 * 16,
+ 	.period_bytes_max = 512 * 1024,
+ 	.periods_min = 1,
+ 	.periods_max = 128,
+@@ -142,7 +142,7 @@
+ 	/* position update is in 10ms order */
+ 	snd_pcm_hw_constraint_minmax(runtime,
+ 				     SNDRV_PCM_HW_PARAM_PERIOD_TIME,
+-				     10 * 1000, UINT_MAX);
++				     5 * 1000, UINT_MAX);
+ 
+ 	chip->alsa_stream[idx] = alsa_stream;
+ 

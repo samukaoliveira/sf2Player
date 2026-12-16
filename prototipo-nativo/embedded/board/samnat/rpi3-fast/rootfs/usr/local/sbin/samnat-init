@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+mkdir -p /proc /sys /dev/pts /dev/shm /run /tmp /boot
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -o remount,rw /
+mount -a
+hostname -F /etc/hostname
+
+# Device nodes already exist through devtmpfs. Coldplug runs alongside the UI.
+if [ -x /sbin/udevd ]; then
+  /sbin/udevd --daemon
+  (udevadm trigger --type=subsystems --action=add
+   udevadm trigger --type=devices --action=add) >/run/samnat-udev.log 2>&1 &
+fi
+
+# Ethernet acquisition must not hold up the framebuffer or audio startup.
+(
+  while [ ! -e /sys/class/net/eth0 ]; do sleep 1; done
+  ip link set eth0 up
+  exec udhcpc -f -i eth0 -s /usr/share/udhcpc/default.script
+) >/run/samnat-network.log 2>&1 &
+
+# Mount the firmware partition for the existing display rotation workflow.
+boot_device=$(findfs PARTUUID=53414d4e-01 2>/dev/null || true)
+if [ -n "$boot_device" ]; then
+  mount -t vfat -o rw,noatime "$boot_device" /boot ||
+    echo 'SamNat: falha ao montar /boot' >/dev/console
+else
+  echo 'SamNat: partição de boot não encontrada' >/dev/console
+fi

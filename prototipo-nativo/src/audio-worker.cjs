@@ -1,3 +1,4 @@
+const RPI_APPLIANCE = process.env.SAMNAT_PICORE === '1' || process.env.SAMNAT_BUILDROOT === '1';
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -287,7 +288,7 @@ async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
     '-m', 'alsa_seq', '-K', '24', '-r', String(SAMPLE_RATE), '-g', String(SYNTH_MASTER_GAIN), '-C', '0', '-R', '0',
     '-z', String(bufferSettings.periodSize), '-c', String(bufferSettings.periods),
     '-o', `synth.polyphony=${SYNTH_POLYPHONY}`,
-    '-o', `synth.cpu-cores=${process.env.SAMNAT_PICORE === '1'
+    '-o', `synth.cpu-cores=${RPI_APPLIANCE
       ? cpuLayout.synthCores
       : Number.parseInt(process.env.SAMNAT_FLUIDSYNTH_CPU_CORES, 10) || 4}`,
     '-o', 'midi.autoconnect=0',
@@ -315,7 +316,10 @@ async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
   }
   parentPort.postMessage({ type: 'latency-meter-available', available: Boolean(meterEnabled) });
   parentPort.postMessage({ type: 'audio-peak', available: false });
-  if (childEnv.SAMNAT_AUDIO_LIB_DIR) {
+  if (process.env.SAMNAT_BUILDROOT === '1') {
+    // The native engine links against the Buildroot libraries.
+    delete childEnv.LD_LIBRARY_PATH;
+  } else if (childEnv.SAMNAT_AUDIO_LIB_DIR) {
     childEnv.LD_LIBRARY_PATH = [childEnv.SAMNAT_AUDIO_LIB_DIR, childEnv.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter);
   }
   reportAudioDiagnostic(`FLUIDSYNTH SPAWN: executable=${process.env.SAMNAT_FLUIDSYNTH_ENGINE || 'fluidsynth'} args=${JSON.stringify(args)} ALSA_CONFIG_PATH=${childEnv.ALSA_CONFIG_PATH || '(default)'} LD_LIBRARY_PATH=${childEnv.LD_LIBRARY_PATH || '(default)'}`);
@@ -406,7 +410,7 @@ async function startEngine(target, bufferSettings = audioBufferSettings) {
     await startEngineAttempt(target, bufferSettings, false);
     return target;
   } catch (directError) {
-    const isPiCoreOnboardPcm = process.env.SAMNAT_PICORE === '1'
+    const isPiCoreOnboardPcm = RPI_APPLIANCE
       && typeof target?.device === 'string'
       && /^hw:/.test(target.device)
       && /alsa|pcm|saída/i.test(directError.message);

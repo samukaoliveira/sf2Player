@@ -1,0 +1,151 @@
+#!/bin/sh
+set -eu
+
+exec >>/run/samnat-session.log 2>&1
+mark() {
+  read -r uptime _ </proc/uptime
+  printf '[boot +%ss] %s\n' "$uptime" "$*"
+}
+mark 'iniciando sessão'
+
+export HOME=/data/home
+export SAMNAT_KIOSK=1
+export SAMNAT_BUILDROOT=1
+export SAMNAT_DISPLAY_PROFILE=mpi3501
+export SAMNAT_DISPLAY_BOOT_CONFIG=/boot/config.txt
+export SAMNAT_TOUCH_CALIBRATION_FILE="$HOME/.samnat-synth/touch-calibration"
+export SAMNAT_TOUCH_LOG_DIR="$HOME/.samnat-synth/logs"
+export SAMNAT_TOUCH_START_MARKER="$HOME/.samnat-synth/calibrate-touch-on-boot"
+export SAMNAT_DISPLAY_ROTATION_PENDING_FILE="$HOME/.samnat-synth/display-rotation-pending"
+export SAMNAT_DISPLAY_ROTATION_BACKUP_FILE="$HOME/.samnat-synth/display-config-before-270.txt"
+export SAMNAT_FLUIDSYNTH_ENGINE=/usr/bin/samnat-fluidsynth
+export SAMNAT_AUDIO_LIB_DIR=/usr/lib/samnat
+export SAMNAT_AUDIO_REALTIME_PRIORITY=85
+export QT_QPA_FONTDIR=/usr/share/fonts/dejavu
+export QT_AUTO_SCREEN_SCALE_FACTOR=0 QT_SCALE_FACTOR=1 QT_ENABLE_HIGHDPI_SCALING=0 QT_DEVICE_PIXEL_RATIO=1
+
+mkdir -p "$HOME/.samnat-synth/soundfonts" "$SAMNAT_TOUCH_LOG_DIR"
+rotation=90
+if [ -r "$SAMNAT_DISPLAY_BOOT_CONFIG" ]; then
+  line=$(grep -E '^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:|$)' "$SAMNAT_DISPLAY_BOOT_CONFIG" | head -n 1 || true)
+  case "$line" in
+    *rotate=270*) rotation=270 ;;
+    *rotate=180*) rotation=180 ;;
+    *rotate=0*) rotation=0 ;;
+  esac
+fi
+export SAMNAT_DISPLAY_ROTATION="$rotation"
+# Restore the previous configuration if a 270-degree test cannot be confirmed.
+if [ -f "$SAMNAT_DISPLAY_ROTATION_PENDING_FILE" ] && [ -f "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE" ] && [ -w /boot/config.txt ]; then
+  (
+    sleep 240
+    [ -f "$SAMNAT_DISPLAY_ROTATION_PENDING_FILE" ] || exit 0
+    [ -f "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE" ] || exit 0
+    cp "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE" /boot/config.txt
+    sync
+    rm -f "$SAMNAT_DISPLAY_ROTATION_PENDING_FILE" "$SAMNAT_DISPLAY_ROTATION_BACKUP_FILE"
+    /sbin/reboot
+  ) </dev/null >/dev/null 2>&1 &
+fi
+
+for governor in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+  [ -w "$governor" ] || continue
+  printf '%s\n' performance >"$governor" || true
+done
+
+for backlight in /sys/class/backlight/*; do
+  [ -r "$backlight/max_brightness" ] && [ -w "$backlight/brightness" ] || continue
+  maximum=$(cat "$backlight/max_brightness")
+  case "$maximum" in ''|*[!0-9]*) continue ;; esac
+  [ "$maximum" -gt 0 ] || continue
+  value=$(( (maximum + 1) / 2 ))
+  printf '%s\n' "$value" >"$backlight/brightness" 2>/dev/null || true
+  break
+done
+
+find_framebuffer() {
+  for entry in /sys/class/graphics/fb*; do
+    [ -r "$entry/name" ] || continue
+    case "$(cat "$entry/name")" in
+      *ili9486*|*ILI9486*|*piscreen*) [ -c "/dev/${entry##*/}" ] && { framebuffer="/dev/${entry##*/}"; return; } ;;
+    esac
+    if [ -r "$entry/virtual_size" ]; then
+      case "$(cat "$entry/virtual_size")" in
+        480,320|320,480) [ -c "/dev/${entry##*/}" ] && { framebuffer="/dev/${entry##*/}"; return; } ;;
+      esac
+    fi
+  done
+}
+framebuffer=
+attempt=0
+while [ -z "$framebuffer" ] && [ "$attempt" -lt 100 ]; do
+  find_framebuffer
+  [ -n "$framebuffer" ] && break
+  attempt=$((attempt + 1))
+  usleep 50000
+done
+[ -n "$framebuffer" ] || framebuffer=/dev/fb0
+[ -c "$framebuffer" ] || { mark 'framebuffer indisponível'; exit 1; }
+export QT_QPA_PLATFORM="linuxfb:fb=$framebuffer:tty=/dev/tty1"
+mark "framebuffer $framebuffer pronto"
+
+find_touch() {
+  for entry in /sys/class/input/event*; do
+    [ -r "$entry/device/name" ] || continue
+    case "$(cat "$entry/device/name")" in
+      *ADS7846*|*ads7846*|*XPT2046*|*xpt2046*)
+        [ -c "/dev/input/${entry##*/}" ] && { touch_device="/dev/input/${entry##*/}"; return; } ;;
+    esac
+  done
+}
+touch_device=
+attempt=0
+while [ -z "$touch_device" ] && [ "$attempt" -lt 20 ]; do
+  find_touch
+  [ -n "$touch_device" ] && break
+  attempt=$((attempt + 1))
+  usleep 50000
+done
+
+touch_pid=
+app_pid=
+cleanup() {
+  [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
+  [ -z "$touch_pid" ] || kill "$touch_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+if [ -r "$SAMNAT_TOUCH_CALIBRATION_FILE" ]; then
+  SAMNAT_TOUCH_MATRIX=$(cat "$SAMNAT_TOUCH_CALIBRATION_FILE")
+  export SAMNAT_TOUCH_MATRIX
+fi
+if [ -n "$touch_device" ]; then
+  export QT_QPA_FB_NO_LIBINPUT=1
+  if [ -c /dev/uinput ]; then
+    rm -f /tmp/samnat-touch-bridge-ready /tmp/samnat-touch-calibration-active /tmp/samnat-touch-calibration-request /tmp/samnat-touch-calibration-response
+    /usr/local/bin/samnat-touch-mouse "$touch_device" &
+    touch_pid=$!
+    attempt=0
+    while [ ! -s /tmp/samnat-touch-bridge-ready ] && kill -0 "$touch_pid" 2>/dev/null && [ "$attempt" -lt 20 ]; do
+      attempt=$((attempt + 1))
+      usleep 50000
+    done
+  fi
+  if [ -s /tmp/samnat-touch-bridge-ready ] && [ -n "$touch_pid" ]; then
+    export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=/dev/input/samnat-disabled
+    export QT_QPA_EVDEV_MOUSE_PARAMETERS=abs
+  else
+    [ -z "$touch_pid" ] || kill "$touch_pid" 2>/dev/null || true
+    touch_pid=
+    export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS="$touch_device${SAMNAT_TOUCH_PARAMETERS:+:$SAMNAT_TOUCH_PARAMETERS}"
+  fi
+fi
+/usr/local/bin/samnat-volume init >/dev/null 2>&1 || true
+mark 'abrindo aplicativo'
+/opt/samnat-synth/AppRun &
+app_pid=$!
+status=0
+wait "$app_pid" || status=$?
+app_pid=
+mark "aplicativo encerrado ($status)"
+exit "$status"

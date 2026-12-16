@@ -1,3 +1,4 @@
+const RPI_APPLIANCE = process.env.SAMNAT_PICORE === '1' || process.env.SAMNAT_BUILDROOT === '1';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -54,7 +55,7 @@ const screenSize = primaryScreen?.size();
 const compactScreenDetected = screenSize && screenSize.width() <= 600 && screenSize.height() <= 600;
 const COMPACT_UI = process.env.SAMNAT_DISPLAY_PROFILE === 'mpi3501' || process.env.SAMNAT_COMPACT_UI === '1' || compactScreenDetected;
 const SLOT_LIMIT = COMPACT_UI ? 4 : CHANNELS;
-let audioBufferProfileId = process.env.SAMNAT_PICORE === '1' && COMPACT_UI
+let audioBufferProfileId = RPI_APPLIANCE && COMPACT_UI
   ? '320x3'
   : COMPACT_UI ? 'stable' : 'native';
 let savedSettings = {};
@@ -64,7 +65,7 @@ try {
     audioBufferProfileId = savedSettings.audioBufferProfileId;
   }
 } catch (_) { /* First launch uses a screen-appropriate default. */ }
-let audioCpuLayoutId = process.env.SAMNAT_PICORE === '1' ? 'synth2-audio2' : 'synth4-shared';
+let audioCpuLayoutId = RPI_APPLIANCE ? 'synth2-audio2' : 'synth4-shared';
 if (AUDIO_CPU_LAYOUTS.some(layout => layout.id === savedSettings.audioCpuLayoutId)) {
   audioCpuLayoutId = savedSettings.audioCpuLayoutId;
 }
@@ -87,9 +88,13 @@ function getDisplayBootConfig() {
 }
 function writeDisplayBootConfig(file, contents) {
   const mountPoint = path.dirname(file);
-  const remount = spawnSync('mount', ['-o', 'remount,rw', mountPoint], { stdio: 'ignore' });
-  if (remount.error || remount.status !== 0) {
-    throw new Error(`Não foi possível habilitar escrita na partição de boot (${mountPoint}).`);
+  if (process.env.SAMNAT_BUILDROOT === '1') {
+    fs.accessSync(file, fs.constants.W_OK);
+  } else {
+    const remount = spawnSync('mount', ['-o', 'remount,rw', mountPoint], { stdio: 'ignore' });
+    if (remount.error || remount.status !== 0) {
+      throw new Error(`Não foi possível habilitar escrita na partição de boot (${mountPoint}).`);
+    }
   }
   fs.writeFileSync(file, contents);
   spawnSync('sync', [], { stdio: 'ignore' });
@@ -476,7 +481,7 @@ startupLayout.addWidget(startupProgressBar);
 const startupChooseButton = button('Escolher timbre…', () => chooseStartupSoundFont());
 startupChooseButton.setEnabled(false);
 startupLayout.addWidget(startupChooseButton);
-if (process.env.SAMNAT_PICORE === '1' && fs.existsSync(DISPLAY_ROTATION_PENDING_FILE)) {
+if (RPI_APPLIANCE && fs.existsSync(DISPLAY_ROTATION_PENDING_FILE)) {
   displayRotationConfirmButton = button('Manter display em 270° · 60s', () => {
     clearDisplayRotationPending();
     displayRotationConfirmButton.setText('Rotação 270° mantida');
@@ -1129,7 +1134,7 @@ function armAudioStartupWatchdog() {
 worker.on('online', () => {
   audioWorkerOnline = true;
   audioWorkerFailure = null;
-  writeAudioWorkerLog(`WORKER ONLINE: pid=${worker.threadId} period=${selectedAudioBufferProfile().periodSize}x${selectedAudioBufferProfile().periods} cpu-layout=${audioCpuLayoutId} picore=${process.env.SAMNAT_PICORE === '1'}`);
+  writeAudioWorkerLog(`WORKER ONLINE: pid=${worker.threadId} period=${selectedAudioBufferProfile().periodSize}x${selectedAudioBufferProfile().periods} cpu-layout=${audioCpuLayoutId} picore=${RPI_APPLIANCE}`);
   const output = pendingAudioOutput;
   pendingAudioOutput = null;
   audioStartupStage = output
@@ -1223,7 +1228,7 @@ audioCpuLayoutList.setMinimumHeight(COMPACT_UI ? 51 : 38);
 AUDIO_CPU_LAYOUTS.forEach(layout => audioCpuLayoutList.addItem(undefined, layout.label));
 audioCpuLayoutList.setCurrentIndex(Math.max(0, AUDIO_CPU_LAYOUTS.findIndex(layout => layout.id === audioCpuLayoutId)));
 audioCpuLayoutLineLayout.addWidget(audioCpuLayoutList, 1);
-audioCpuLayoutLine.setVisible(process.env.SAMNAT_PICORE === '1');
+audioCpuLayoutLine.setVisible(RPI_APPLIANCE);
 audioDialogContentLayout.addWidget(audioCpuLayoutLine);
 if (COMPACT_UI) {
   audioCpuLayoutList.setInlineStyle('font-size: 15px;');
@@ -1405,7 +1410,7 @@ settingsMenuItem('Controladores MIDI', 'midi', 'Escolher e atualizar os controla
   closeSettingsMenu();
   setTimeout(openMidiSettingsDialog, 100);
 });
-if (COMPACT_UI && process.env.SAMNAT_PICORE === '1') {
+if (COMPACT_UI && RPI_APPLIANCE) {
   settingsMenuItem('Tela · 270°', 'monitor', 'Reiniciar para testar 270°; confirme em 60 segundos ou volta à configuração anterior', () => {
     closeSettingsMenu();
     setTimeout(requestDisplayRotation270, 100);
@@ -1664,7 +1669,9 @@ function setAudioTestStatus(message) {
 }
 function audioProcessEnv() {
   const env = { ...process.env };
-  if (env.SAMNAT_AUDIO_LIB_DIR) {
+  if (process.env.SAMNAT_BUILDROOT === '1') {
+    delete env.LD_LIBRARY_PATH;
+  } else if (env.SAMNAT_AUDIO_LIB_DIR) {
     env.LD_LIBRARY_PATH = [env.SAMNAT_AUDIO_LIB_DIR, env.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter);
   }
   return env;
@@ -1802,7 +1809,7 @@ function detectAudioDevices() {
     const pattern = /^card\s+(\d+):\s+[^[]+\[([^\]]+)\],\s+device\s+(\d+):\s+[^[]+\[([^\]]+)\]/gm;
     for (const match of alsa.stdout.matchAll(pattern)) {
       const [, card, cardName, device, deviceName] = match;
-      const directPiCorePcm = process.env.SAMNAT_PICORE === '1'
+      const directPiCorePcm = RPI_APPLIANCE
         && /bcm2835|samnat.*pwm/i.test(`${cardName} ${deviceName}`);
       devices.push({
         label: `ALSA · ${cardName} · ${deviceName} (${card},${device})`,
@@ -1816,7 +1823,7 @@ function detectAudioDevices() {
     // Prefer the experimental direct PWM/DMA card when it is enabled on piCore.
     // On laptops, prefer the analog ALC257 device over HDMI during startup.
     devices.sort((a, b) => {
-      if (process.env.SAMNAT_PICORE === '1') {
+      if (RPI_APPLIANCE) {
         const pwmPriority = Number(/SamNat PWM/i.test(b.label)) - Number(/SamNat PWM/i.test(a.label));
         if (pwmPriority) return pwmPriority;
       }
@@ -4260,7 +4267,7 @@ worker.on('exit', code => {
   }
 });
 function picoreStartupLog(stage) {
-  if (process.env.SAMNAT_PICORE === '1') {
+  if (RPI_APPLIANCE) {
     let uptime = 'indisponível';
     try { uptime = `${Number(fs.readFileSync('/proc/uptime', 'utf8').split(/\s+/)[0]).toFixed(2)}s`; } catch (_) {}
     console.log(`[boot +${uptime}] SamNat: ${stage}`);
@@ -4304,7 +4311,7 @@ if (process.env.SAMNAT_KIOSK === '1') {
 showStartupDialog();
 startDisplayRotationConfirmation();
 picoreStartupLog('janela exibida; aguardando eventos');
-if (COMPACT_UI && process.env.SAMNAT_PICORE === '1') {
+if (COMPACT_UI && RPI_APPLIANCE) {
   const shortcut = new QShortcut(window);
   shortcut.setKey(new QKeySequence('F8'));
   shortcut.setContext(ShortcutContext.ApplicationShortcut);

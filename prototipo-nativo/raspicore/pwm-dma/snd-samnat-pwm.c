@@ -16,7 +16,13 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/uio.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+#include <linux/unaligned.h>
+#else
 #include <asm/unaligned.h>
+#endif
 #include <sound/core.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
@@ -247,6 +253,32 @@ static void samnat_convert_frames(struct samnat_pwm_audio *chip,
 			 peak_left, peak_right, frame_count);
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+static int samnat_copy(struct snd_pcm_substream *substream, int channel,
+                       unsigned long pos, struct iov_iter *iter,
+                       unsigned long bytes)
+{
+	struct snd_pcm_runtime *runtime = substream->runtime;
+	struct samnat_pwm_audio *chip = snd_pcm_substream_chip(substream);
+	unsigned long buffer_bytes = frames_to_bytes(runtime, runtime->buffer_size);
+	unsigned long first;
+
+	if (channel != 0 || !buffer_bytes ||
+	    (pos | bytes) % SAMNAT_PCM_BYTES_PER_FRAME || bytes > buffer_bytes)
+		return -EINVAL;
+	pos %= buffer_bytes;
+	first = min(bytes, buffer_bytes - pos);
+	if (copy_from_iter(runtime->dma_area + pos, first, iter) != first ||
+	    (bytes > first && copy_from_iter(runtime->dma_area, bytes - first, iter) != bytes - first))
+		return -EFAULT;
+	samnat_convert_frames(chip, runtime, pos, bytes);
+	dma_wmb();
+	if (atomic_cmpxchg(&chip->first_pcm_logged, 0, 1) == 0)
+		dev_info(chip->dev, "first PCM buffer copied and converted: pos=%lu bytes=%lu\n",
+			 pos, bytes);
+	return 0;
+}
+#else
 static int samnat_copy_user(struct snd_pcm_substream *substream, int channel,
 			    unsigned long pos, void __user *buffer,
 			    unsigned long bytes)
@@ -315,6 +347,8 @@ static int samnat_copy_kernel(struct snd_pcm_substream *substream, int channel,
 			 pos, bytes);
 	return 0;
 }
+
+#endif
 
 static int samnat_fill_silence(struct snd_pcm_substream *substream, int channel,
 			       unsigned long pos, unsigned long bytes)
@@ -710,8 +744,12 @@ static const struct snd_pcm_ops samnat_pcm_ops = {
 	.trigger = samnat_pcm_trigger,
 	.pointer = samnat_pcm_pointer,
 	.fill_silence = samnat_fill_silence,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+	.copy = samnat_copy,
+#else
 	.copy_user = samnat_copy_user,
 	.copy_kernel = samnat_copy_kernel,
+#endif
 };
 
 static int samnat_pwm_audio_probe(struct platform_device *pdev)
@@ -823,7 +861,11 @@ err_card:
 	return ret;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+static void samnat_pwm_audio_remove(struct platform_device *pdev)
+#else
 static int samnat_pwm_audio_remove(struct platform_device *pdev)
+#endif
 {
 	struct samnat_pwm_audio *chip = platform_get_drvdata(pdev);
 	struct dma_chan *dma_chan = chip->dma_chan;
@@ -845,7 +887,9 @@ static int samnat_pwm_audio_remove(struct platform_device *pdev)
 	snd_card_free(chip->card);
 	dma_release_channel(dma_chan);
 	dev_info(&pdev->dev, "remove complete\n");
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
 	return 0;
+#endif
 }
 
 static const struct of_device_id samnat_pwm_audio_of_match[] = {

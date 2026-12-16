@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+unset LD_LIBRARY_PATH LD_PRELOAD
+action=${1:-}
+target=${2:-}
+value=${4:-}
+case "$action" in up|down|mute|init|set) ;; *) exit 2 ;; esac
+case "$target" in
+  hw:*|plughw:*) card=${target#*:}; card=${card%%,*}; card=${card#CARD=} ;;
+  *) card=0 ;;
+esac
+for control in Master PCM Headphone Speaker Playback Front; do
+  amixer -c "$card" sget "$control" >/dev/null 2>&1 || continue
+  case "$action" in
+    init) amixer -c "$card" sset "$control" 30% unmute ;;
+    set) case "$value" in ''|*[!0-9]*) exit 2 ;; esac
+         [ "$value" -le 100 ] || exit 2
+         amixer -c "$card" sset "$control" "$value%" unmute ;;
+    up) amixer -c "$card" sset "$control" 5%+ unmute ;;
+    down) amixer -c "$card" sset "$control" 5%- unmute ;;
+    mute) amixer -c "$card" sset "$control" toggle ;;
+  esac
+  exit 0
+done
+echo "Nenhum controle de volume disponível na placa ALSA $card." >&2
+exit 1

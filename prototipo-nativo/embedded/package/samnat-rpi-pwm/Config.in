@@ -1,0 +1,7 @@
+config BR2_PACKAGE_SAMNAT_RPI_PWM
+	bool "SamNat experimental Pi 3 PWM/DMA driver"
+	depends on BR2_LINUX_KERNEL && BR2_aarch64
+	help
+	  Install the experimental 8-bit PWM/DMA kernel module and its
+	  device-tree overlay. The overlay is disabled in the default boot
+	  configuration and can be enabled instead of firmware audio.

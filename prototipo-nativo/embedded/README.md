@@ -1,5 +1,7 @@
 # Imagem embarcada SamNat Synth (x86_64)
 
+Para o Raspberry Pi 3B+, consulte [o alvo ARM64](board/samnat/rpi3-fast/README.md).
+
 Esta configuração gera um disco MBR inicializável por BIOS legado e UEFI para PC x86_64. Ao iniciar, o sistema abre o app em tela cheia diretamente pelo framebuffer LinuxFB, sem Xorg ou desktop. A imagem inclui o plugin Qt LinuxFB e suas bibliotecas OpenGL; o ponteiro examina os dispositivos de entrada continuamente, deixa o movimento do touchpad linear, habilita toque para clicar em toda a superfície e incorpora mouse USB conectado depois do boot. O app usa FluidSynth, ALSA e o módulo MIDI que já vêm no AppDir. O controlador MIDI conecta automaticamente quando aparece, com nova busca a cada dois segundos. O kernel inclui sequenciador ALSA, áudio HDA/HDMI/USB, vídeo AMD/Intel e rede cabeada Realtek. A partição `/data` mantém cenas, associações MIDI dos pads e SF2 entre reinicializações, além de incluir os SoundFonts de `prototipo-nativo/soundfonts` na biblioteca do app. Na imagem USB, `/data` reserva pelo menos 1 GiB disponível além dos SF2 incluídos; a instalação expande a partição para ocupar o SSD.
 
 ## Gerar

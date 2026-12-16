@@ -1,3 +1,5 @@
 menu "SamNat Synth embedded image"
 source "$BR2_EXTERNAL_SAMNAT_PATH/package/samnat-pointer/Config.in"
+source "$BR2_EXTERNAL_SAMNAT_PATH/package/samnat-rpi-runtime/Config.in"
+source "$BR2_EXTERNAL_SAMNAT_PATH/package/samnat-rpi-pwm/Config.in"
 endmenu

@@ -1,0 +1,1 @@
+cmd_/home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/Module.symvers :=  sed 's/ko$$/o/'  /home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/modules.order | scripts/mod/modpost -m -a    -o /home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/Module.symvers -e -i Module.symvers -T - 

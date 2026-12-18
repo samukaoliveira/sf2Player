@@ -7,6 +7,19 @@ def envText = envFile.exists() ? envFile.getText('UTF-8') : ''
 def envMatch = envText =~ /soundfontBaseUrl:\s*'([^']+)'/
 def soundfontBaseUrl = System.getenv('SAMNAT_SOUNDFONT_BASE_URL') ?: (envMatch.find() ? envMatch.group(1) : '')
 def escapedSoundfontBaseUrl = soundfontBaseUrl.replace('\\', '\\\\').replace('"', '\\"')
+def sharedSoundFontsDir = rootProject.file('../soundfonts')
+def exportSoundFontCatalog = tasks.register('exportSoundFontCatalog', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'node', 'tools/export-soundfont-catalog.cjs'
+    environment 'SAMNAT_SOUNDFONTS_DIR', sharedSoundFontsDir.absolutePath
+    inputs.file(rootProject.file('../../src/app/components/keyboard/soundfont-catalog.config.ts'))
+    inputs.property('sharedSoundFontsDir', sharedSoundFontsDir.absolutePath)
+    outputs.file(file('src/main/assets/soundfont-catalog.json'))
+    outputs.upToDateWhen { false }
+}
+tasks.named('preBuild').configure {
+    dependsOn exportSoundFontCatalog
+}
 
 android {
     namespace 'com.samnat.synth'
@@ -33,6 +46,12 @@ android {
 
     buildFeatures {
         buildConfig true
+    }
+
+    sourceSets {
+        main {
+            assets.srcDir sharedSoundFontsDir
+        }
     }
 
     buildTypes {

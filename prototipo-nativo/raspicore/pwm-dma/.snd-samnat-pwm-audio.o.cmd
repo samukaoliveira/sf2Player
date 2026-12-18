@@ -1,0 +1,1 @@
+cmd_/home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/snd-samnat-pwm-audio.o := aarch64-linux-gnu-ld -EL  -maarch64elf -z noexecstack   -r -o /home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/snd-samnat-pwm-audio.o @/home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/snd-samnat-pwm-audio.mod 

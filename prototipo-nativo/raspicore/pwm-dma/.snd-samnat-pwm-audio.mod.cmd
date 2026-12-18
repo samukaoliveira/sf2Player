@@ -1,0 +1,1 @@
+cmd_/home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/snd-samnat-pwm-audio.mod := printf '%s\n'   snd-samnat-pwm.o | awk '!x[$$0]++ { print("/home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/"$$0) }' > /home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/snd-samnat-pwm-audio.mod

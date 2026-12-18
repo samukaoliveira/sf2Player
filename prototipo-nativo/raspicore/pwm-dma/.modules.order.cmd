@@ -1,0 +1,1 @@
+cmd_/home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/modules.order := {   echo /home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/snd-samnat-pwm-audio.ko; :; } > /home/samuka/workspace/sf2Player/prototipo-nativo/raspicore/pwm-dma/modules.order

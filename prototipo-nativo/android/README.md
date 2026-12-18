@@ -4,7 +4,7 @@ APK nativo para Moto G52 XT2221-2 (`arm64-v8a`, Android 13). A interface usa vie
 
 ## Compilar
 
-Requisitos: JDK 17+, Android SDK Platform 35, Android NDK 30.0.16248370 e CMake 3.31.1. Na primeira compilação o CMake baixa o código upstream do FluidSynth e GCEM.
+Requisitos: JDK 17+, Node.js, Android SDK Platform 35, Android NDK 30.0.16248370, CMake 3.31.1 e a pasta local `../soundfonts`. Na primeira compilação o CMake baixa o código upstream do FluidSynth e GCEM.
 
 ```bash
 cd prototipo-nativo/android
@@ -12,6 +12,8 @@ cd prototipo-nativo/android
 ```
 
 O APK fica em `app/build/outputs/apk/debug/app-debug.apk`.
+
+O Gradle usa `prototipo-nativo/soundfonts` diretamente como origem de assets, sem duplicar os SF2 dentro de `app/src/main/assets`. O build atualiza o catálogo e confere os arquivos listados nele. O APK inclui a biblioteca compartilhada de SoundFonts e, portanto, fica grande; o catálogo remoto e a importação local também continuam disponíveis.
 
 ## Instalar no Moto G52
 

@@ -7,21 +7,7 @@ TCE_MOUNT=${1:-}
 BOOT_MOUNT=${2:-}
 EXTENSION=${SAMNAT_PICORE_EXTENSION:-$RASPICORE_DIR/release-picore/SamNatSynth.tcz}
 SOUNDFONTS_DIR=${SAMNAT_SOUNDFONTS_DIR:-$PROJECT_ROOT/soundfonts}
-# Include the complete Android timbre library in the persistent user data
-# folder. The pre-existing native banks remain available in the source tree;
-# only the Android additions are copied by this installer.
-mapfile -d '' SF2_FILES < <(
-	find "$SOUNDFONTS_DIR" -mindepth 1 \
-		\( -path "$SOUNDFONTS_DIR/Banco de *" -o -path "$SOUNDFONTS_DIR/Roland_U20.sf2" \) \
-		-type f -iname '*.sf2' -printf '%P\0' | sort -z
-)
-SF2_FILES+=(
-	'Pianos/k-pc88.sf2'
-	'Pads/General_Montage_Pads_Warm.sf2'
-	'Strings e Brass/General_Montage_Strings_Section.sf2'
-	'Organs/General_Montage_Organs_Drawbar.sf2'
-	'Synths/General_Montage_Leads.sf2'
-)
+source "$RASPICORE_DIR/picore-soundfonts.sh"
 
 if [[ -z "$TCE_MOUNT" || ! -d "$TCE_MOUNT/tce" ]]; then
 	echo "Uso: sudo $0 /ponto/de/montagem/da/particao-ext4-tce [/ponto/de/montagem/da-particao-boot]" >&2
@@ -90,7 +76,7 @@ if [[ -n "$BOOT_MOUNT" ]]; then
 	bash "$RASPICORE_DIR/set-picore-clock-usb.sh" "$BOOT_MOUNT"
 	grep -Fxq 'dtparam=spi=on' "$BOOT_MOUNT/config.txt" || printf '\n# SamNat Synth · MPI3501 LCD e XPT2046\ndtparam=spi=on\n' >> "$BOOT_MOUNT/config.txt"
 	if ! grep -Eq '^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:|$)' "$BOOT_MOUNT/config.txt"; then
-		printf 'dtoverlay=piscreen,drm,rotate=90\n' >> "$BOOT_MOUNT/config.txt"
+		printf 'dtoverlay=piscreen,drm,rotate=270\n' >> "$BOOT_MOUNT/config.txt"
 	fi
 fi
 

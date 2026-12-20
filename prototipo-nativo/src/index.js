@@ -3,6 +3,8 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync, execFile } = require('child_process');
 const { Worker } = require('worker_threads');
+const fastBoot = process.env.SAMNAT_PICORE === '1' && process.env.SAMNAT_FAST_BOOT === '1';
+picoreStartupLog('entrada no JavaScript');
 const touchCalibration = require('./touch-calibration.cjs');
 const { readStandardMidiFile } = require('./standard-midi-file.cjs');
 const {
@@ -13,6 +15,7 @@ const {
   DialogLabel, Option,
   QGraphicsDropShadowEffect, QColor
 } = require('@nodegui/nodegui');
+picoreStartupLog('NodeGui carregado');
 
 const CHANNELS = 8;
 const DATA_DIR = path.join(os.homedir(), '.samnat-synth');
@@ -29,6 +32,7 @@ const APP_LOGO_FILE = [
   path.join(__dirname, '../deploy/linux/SamnatSynthNative/default.png')
 ].find(file => fs.existsSync(file));
 const DEFAULT_SCENE_NAME = 'Cena inicial';
+const MIDI_SELECT_NAV_CC = 10;
 const AUDIO_BUFFER_PROFILES = [
     { id: 'native', label: 'Padrão FluidSynth · 64x16', periodSize: 64, periods: 16 },
     { id: 'low', label: 'Baixa latência · 128x3', periodSize: 128, periods: 3 },
@@ -49,6 +53,7 @@ const AUDIO_CPU_LAYOUTS = [
 fs.mkdirSync(SF_DIR, { recursive: true });
 
 const app = new QApplication();
+picoreStartupLog('QApplication criada');
 const primaryScreen = QApplication.primaryScreen();
 const screenSize = primaryScreen?.size();
 const compactScreenDetected = screenSize && screenSize.width() <= 600 && screenSize.height() <= 600;
@@ -74,6 +79,38 @@ function selectedAudioBufferProfile() {
 function selectedAudioCpuLayout() {
   return AUDIO_CPU_LAYOUTS.find(layout => layout.id === audioCpuLayoutId) || AUDIO_CPU_LAYOUTS[0];
 }
+
+// A worker can receive commands before its 'online' event reaches Qt's main
+// thread. Open the selected PCM and read the audible banks while building the UI.
+function createAudioWorker() {
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS; // Qode's AppImage preload calls chdir, forbidden in workers.
+  env.SAMNAT_AUDIO_PERIOD_SIZE = String(selectedAudioBufferProfile().periodSize);
+  env.SAMNAT_AUDIO_PERIODS = String(selectedAudioBufferProfile().periods);
+  env.SAMNAT_CPU_LAYOUT = audioCpuLayoutId;
+  return new Worker(path.join(__dirname, 'audio-worker.cjs'), { execArgv: [], env });
+}
+function startupChannels(scene) {
+  const slots = Array.isArray(scene?.slots) ? scene.slots : [];
+  const count = Number.isInteger(scene?.slotCount) ? Math.max(1, scene.slotCount) : slots.length;
+  const valid = slots.slice(0, Math.min(count, SLOT_LIMIT)).flatMap((slot, channel) =>
+    slot?.file && fs.existsSync(slot.file) ? [channel] : []);
+  const audible = valid.filter(channel => !Number.isFinite(slots[channel].volume) || slots[channel].volume > 0);
+  return fastBoot && audible.length ? audible : valid;
+}
+function startPiCoreAudio() {
+  const worker = createAudioWorker();
+  picoreStartupLog('enumerando ALSA antes da interface');
+  const devices = detectAudioDevices();
+  const scene = readScenes().find(scene => scene.name === DEFAULT_SCENE_NAME) || makeDefaultScene();
+  if (devices.length) {
+    const preload = startupChannels(scene).map(channel => ({ channel, file: scene.slots[channel].file }));
+    worker.postMessage({ type: 'audio-device', output: devices[0], preload });
+    picoreStartupLog(`abertura solicitada em ${devices[0].device}; preparando interface`);
+  }
+  return { worker, devices, scene };
+}
+const earlyAudio = fastBoot ? startPiCoreAudio() : null;
 function saveSettings() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -232,12 +269,14 @@ function button(text, handler) {
   widget.setText(text);
   widget.setMinimumHeight(COMPACT_UI ? 44 : 38);
   widget.setInlineStyle(`padding: ${COMPACT_UI ? '10px 14px' : '8px 12px'}; border: 1px solid #d8dee8; border-radius: 8px; background: #ffffff; color: #1c1e21; font-size: ${COMPACT_UI ? 14 : 13}px; font-weight: 600;`);
-  const shadow = new QGraphicsDropShadowEffect(widget);
-  shadow.setBlurRadius(5);
-  shadow.setColor(new QColor(0, 0, 0, 38));
-  shadow.setXOffset(0);
-  shadow.setYOffset(2);
-  widget.setGraphicsEffect(shadow);
+  if (!fastBoot) {
+    const shadow = new QGraphicsDropShadowEffect(widget);
+    shadow.setBlurRadius(5);
+    shadow.setColor(new QColor(0, 0, 0, 38));
+    shadow.setXOffset(0);
+    shadow.setYOffset(2);
+    widget.setGraphicsEffect(shadow);
+  }
   if (handler) widget.addEventListener('clicked', handler);
   return widget;
 }
@@ -453,6 +492,20 @@ let startupAudioReady = false;
 let startupDialogReleased = false;
 let startupExpectedChannels = new Set();
 let startupLoadedChannels = new Set();
+const pendingStartupBanks = [];
+let loadingStartupBank = null;
+function loadNextStartupBank() {
+  if (!startupDialogReleased || loadingStartupBank || clearingScene || !audioReady || appClosing) return;
+  while (pendingStartupBanks.length) {
+    const next = pendingStartupBanks.shift();
+    const slot = slots[next.channel];
+    if (!slot || slot.file !== next.file || slot.loaded) continue;
+    loadingStartupBank = next;
+    beginSoundFontProgress(next.channel);
+    worker.postMessage(next);
+    return;
+  }
+}
 const startupDialog = new QDialog(window);
 startupDialog.setWindowTitle('Preparando SamNat Synth');
 startupDialog.setModal(true);
@@ -523,13 +576,17 @@ function expectStartupSoundFonts(channels, description) {
   if (startupExpectedChannels.size === 0 && startupAudioReady) startupProgressBar.setValue(0);
 }
 function maybeReleaseStartupDialog() {
-  if (!startupAudioReady || startupExpectedChannels.size === 0) return;
+  if (startupDialogReleased || !startupAudioReady || startupExpectedChannels.size === 0) return;
   if (![...startupExpectedChannels].every(channel => startupLoadedChannels.has(channel))) return;
   startupDialogReleased = true;
   startupProgressBar.setValue(100);
   startupProgressBar.setFormat('Pronto para tocar');
   startupStatusLabel.setText('FluidSynth, buffer e timbres prontos. O app está liberado.');
-  setTimeout(() => startupDialog.hide(), 250);
+  setTimeout(() => {
+    startupDialog.hide();
+    picoreStartupLog(`interface liberada; entradas MIDI=${midiInputs.size}; saída MIDI direta=${Boolean(fluidSynthMidiOutput)}`);
+    loadNextStartupBank();
+  }, fastBoot ? 0 : 250);
 }
 function updateStartupSoundFontProgress(channel, progress) {
   if (startupDialogReleased || !startupExpectedChannels.has(channel)) return;
@@ -743,7 +800,6 @@ function chooseStartupSoundFont() {
     worker.postMessage({ type: 'load-soundfont', channel: 0, file, bank: 0, program: 0 });
   });
 }
-const MIDI_SELECT_NAV_CC = 10;
 let activeMidiSelect = null;
 let lastMidiSelectEncoder = null;
 function createMidiNavigableSelect() {
@@ -927,6 +983,7 @@ function flashMidiActivity() {
   });
 }
 const powerDialog = COMPACT_UI ? new QWidget(central) : new QDialog(window);
+let installingSd = false;
 powerDialog.setWindowTitle('Energia');
 powerDialog.setInlineStyle('background: #ffffff; color: #1c1e21; border: 1px solid #d8dee8;');
 if (COMPACT_UI) powerDialog.hide();
@@ -936,6 +993,7 @@ powerLayout.setContentsMargins(18, 16, 18, 16);
 powerLayout.setSpacing(10);
 powerLayout.addWidget(label('O que deseja fazer?', 'font-size: 16px; font-weight: 700; color: #344054;'));
 function powerAction(action) {
+  if (installingSd) return;
   status.setText(action === 'reboot' ? 'Reiniciando o sistema…' : 'Desligando o sistema…');
   const child = spawn(`/sbin/${action}`, [], { detached: true, stdio: 'ignore' });
   child.once('error', error => status.setText(`Falha ao ${action === 'reboot' ? 'reiniciar' : 'desligar'}: ${error.message}`));
@@ -1054,18 +1112,7 @@ workspaceLayout.addWidget(mixerPanel, 1);
 workspaceLayout.setStretch(0, 7);
 workspaceLayout.setStretch(1, 13);
 
-// The AppImage launcher is a Qode preload and contains process.chdir(). Qode
-// inherits that preload into worker threads unless startup args are cleared;
-// process.chdir() is forbidden inside workers and aborts the audio engine.
-const audioWorkerEnv = { ...process.env };
-delete audioWorkerEnv.NODE_OPTIONS;
-audioWorkerEnv.SAMNAT_AUDIO_PERIOD_SIZE = String(selectedAudioBufferProfile().periodSize);
-audioWorkerEnv.SAMNAT_AUDIO_PERIODS = String(selectedAudioBufferProfile().periods);
-audioWorkerEnv.SAMNAT_CPU_LAYOUT = audioCpuLayoutId;
-const worker = new Worker(path.join(__dirname, 'audio-worker.cjs'), {
-  execArgv: [],
-  env: audioWorkerEnv
-});
+const worker = earlyAudio?.worker ?? createAudioWorker();
 let audioReady = false;
 let audioStartupStage = 'Inicializando o motor local de áudio...';
 let audioStartupTimer = null;
@@ -1318,6 +1365,12 @@ const settingsMenuTitleLayout = new QBoxLayout(Direction.LeftToRight);
 settingsMenuTitleRow.setLayout(settingsMenuTitleLayout);
 settingsMenuTitleLayout.setContentsMargins(0, 0, 0, 0);
 settingsMenuTitleLayout.addWidget(label('Configurações', 'font-size: 16px; font-weight: 700; color: #344054;'), 1);
+const sdInstaller = '/usr/local/bin/samnat-install-sd';
+if (COMPACT_UI && process.env.SAMNAT_SD_INSTALLER === '1' && fs.existsSync(sdInstaller)) {
+  const installButton = button('Instalar no microSD', openSdInstaller);
+  installButton.setFixedSize(176, 44);
+  settingsMenuTitleLayout.addWidget(installButton);
+}
 const settingsMenuClose = button('Fechar', () => closeSettingsMenu());
 settingsMenuClose.setFixedSize(COMPACT_UI ? 96 : 104, COMPACT_UI ? 44 : 38);
 settingsMenuTitleLayout.addWidget(settingsMenuClose);
@@ -1351,6 +1404,112 @@ function closeSettingsMenu() {
 function openSettingsMenu() {
   if (COMPACT_UI) showCompactPanel(settingsMenu);
   else showDialog(settingsMenu);
+}
+
+// Build the panel on first use. Reading the card never starts an installation.
+function openSdInstaller() {
+  if (installingSd) return;
+  const panel = new QWidget(central);
+  panel.samnatDisposable = true;
+  panel.setInlineStyle('background: #ffffff; color: #1c1e21;');
+  const box = new QBoxLayout(Direction.TopToBottom);
+  panel.setLayout(box);
+  box.setContentsMargins(12, 10, 12, 10);
+  box.setSpacing(8);
+  const title = label('Instalar o SamNat no microSD', 'font-size: 18px; font-weight: 700;');
+  const detail = label('', 'font-size: 15px; color: #344054;');
+  detail.setWordWrap(true);
+  const message = label('', 'font-size: 15px; font-weight: 700; color: #a0291a;');
+  message.setWordWrap(true);
+  const bar = new QProgressBar();
+  bar.setRange(0, 100);
+  bar.setValue(0);
+  bar.hide();
+  box.addWidget(title);
+  box.addWidget(detail, 1);
+  box.addWidget(message, 1);
+  box.addWidget(bar);
+  const actions = new QWidget();
+  const buttons = new QBoxLayout(Direction.LeftToRight);
+  buttons.setContentsMargins(0, 0, 0, 0);
+  actions.setLayout(buttons);
+  const back = button('Cancelar', () => { if (!installingSd) closeCompactPanel(panel); });
+  const proceed = button('Continuar');
+  const erase = button('Apagar e instalar');
+  erase.setInlineStyle('font-size: 15px; font-weight: 700; background: #b42318; color: white; border-radius: 7px;');
+  erase.hide();
+  // Keep the destructive action away from the previous touch position.
+  for (const item of [erase, back, proceed]) {
+    item.setFixedHeight(53);
+    buttons.addWidget(item, 1);
+  }
+  box.addWidget(actions);
+  let token;
+  function probe() {
+    const result = spawnSync(sdInstaller, ['--probe'], { encoding: 'utf8', timeout: 4000 });
+    const match = result.stdout?.trim().match(/^([\da-f]{32}-\d+) (\d+)$/i);
+    token = result.status === 0 && match ? match[1] : null;
+    if (!token) {
+      detail.setText('O pendrive é a origem. Insira o cartão no slot do Raspberry e tente novamente.');
+      message.setText(result.stderr?.trim().replace(/^ERRO /, '') || 'Não foi possível detectar o cartão.');
+      proceed.setText('Detectar cartão');
+      return;
+    }
+    const size = (Number(match[2]) / 1024).toFixed(1).replace('.', ',');
+    detail.setText(`Destino  •  microSD de ${size} GiB  •  ID ${token.slice(24, 32)}\nOrigem  •  pendrive do SamNat`);
+    message.setText('Todos os arquivos do cartão serão apagados.');
+    proceed.setText('Continuar');
+  }
+  proceed.addEventListener('clicked', () => {
+    if (!token) return probe();
+    message.setText('Confirme a exclusão de todos os dados do microSD para instalar o sistema e os timbres.');
+    proceed.hide();
+    erase.show();
+  });
+  erase.addEventListener('clicked', () => {
+    if (!token || installingSd) return;
+    installingSd = true;
+    actions.hide();
+    bar.show();
+    title.setText('Instalando no microSD');
+    detail.setText('Conferindo o cartão…');
+    message.setText('Mantenha o Raspberry ligado e as duas mídias conectadas.');
+    const installer = spawn(sdInstaller, ['--install', token], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let pending = '', errors = '';
+    installer.stdout.setEncoding('utf8');
+    installer.stdout.on('data', chunk => {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        const progress = line.match(/^(\d+) (.+)$/);
+        if (!progress) continue;
+        bar.setValue(Number(progress[1]));
+        detail.setText(progress[2]);
+      }
+    });
+    installer.stderr.setEncoding('utf8');
+    installer.stderr.on('data', chunk => { errors = (errors + chunk).slice(-4000); });
+    installer.on('error', error => { errors = error.message; });
+    installer.on('close', code => {
+      installingSd = false;
+      erase.hide();
+      back.setText('Fechar');
+      actions.show();
+      bar.hide();
+      if (code === 0) {
+        title.setText('microSD pronto');
+        detail.setText('Desligue o Raspberry pelo menu de energia. Depois retire o pendrive e ligue novamente com o cartão inserido.');
+        message.setText('');
+      } else {
+        console.error('Instalador do microSD', code, errors);
+        title.setText('Instalação interrompida');
+        detail.setText(errors.trim().split('\n').pop().replace(/^ERRO /, '').slice(0, 140) || 'Não foi possível concluir a instalação.');
+        message.setText('Inicie pelo pendrive para tentar de novo.');
+      }
+    });
+  });
+  probe();
+  showCompactPanel(panel);
 }
 function openMidiSettingsDialog() {
   if (COMPACT_UI) {
@@ -1824,6 +1983,7 @@ function detectAudioDevices() {
     });
   }
 
+  if (fastBoot) return devices; // The piCore image has ALSA only.
   const sinks = spawnSync('pactl', ['list', 'short', 'sinks'], { encoding: 'utf8', timeout: 2500, env: audioProcessEnv() });
   writeAudioWorkerLog([
     `PULSE ENUMERATION: command=pactl list short sinks status=${sinks.status} signal=${sinks.signal || 'none'}`,
@@ -1846,9 +2006,10 @@ function detectAudioDevices() {
   writeAudioWorkerLog(`AUDIO ENUMERATION RESULT: ${devices.length ? devices.map(item => `${item.label} => ${item.device}`).join(' | ') : 'no ALSA/PulseAudio output detected'}`);
   return devices;
 }
-function refreshAudioDevices() {
+function refreshAudioDevices(initial = false) {
   const previous = audioDevices[audioDeviceList.currentIndex()];
-  audioDevices = detectAudioDevices();
+  const alreadyRequested = initial === true && earlyAudio?.devices.length > 0;
+  audioDevices = alreadyRequested ? earlyAudio.devices : detectAudioDevices();
   const preferred = audioDevices.find(device => previous && device.device === previous.device && JSON.stringify(device.env) === JSON.stringify(previous.env)) || audioDevices[0];
   refreshingAudioDevices = true;
   audioDeviceList.clear();
@@ -1864,7 +2025,7 @@ function refreshAudioDevices() {
       ? `Solicitando ao motor local a abertura de ${preferred.label}...`
       : `Iniciando o motor local de áudio para ${preferred.label}...`;
     armAudioStartupWatchdog();
-    requestAudioOutput(preferred);
+    if (!alreadyRequested) requestAudioOutput(preferred);
   }
   else {
     audioStartupStage = 'Nenhuma saída real encontrada no ALSA ou PulseAudio/PipeWire.';
@@ -2852,6 +3013,7 @@ let midiInputs = new Map();
 let midi;
 let midiPorts = [];
 let fluidSynthMidiOutput = null;
+let firstMidiNoteLogged = false;
 const pendingFluidSynthVolumes = new Map();
 let fluidSynthVolumeTimer = null;
 const activeMidiNoteRoutes = new Map();
@@ -3235,6 +3397,10 @@ function handleMidiMessage(inputId, bytes) {
     } else {
       worker.postMessage({ type: 'note-on', source: 'midi', route: 'slots', inputId, channel, channels, note, velocity: value, latencyProbe });
     }
+    if (!firstMidiNoteLogged && channels.length) {
+      firstMidiNoteLogged = true;
+      picoreStartupLog('primeira nota MIDI encaminhada a um timbre ativo');
+    }
     if (targetSlots.length) setPianoNoteActive(note, visualSource, true);
   } else if (command === 0x80 || (command === 0x90 && value === 0)) {
     const routeKey = `${inputId}\u0000${midiChannel}\u0000${note}`;
@@ -3395,6 +3561,8 @@ function resetSceneUi() {
 }
 function beginSceneOperation(operation, message) {
   if (clearingScene) return;
+  pendingStartupBanks.length = 0;
+  loadingStartupBank = null;
   clearPianoVisualNotes();
   activeMidiNoteRoutes.clear();
   activeKeyboardNoteRoutes.clear();
@@ -3439,7 +3607,7 @@ function loadSceneByName(name) {
   }
   beginSceneOperation({ kind: 'load', scene }, `Descarregando timbres anteriores para abrir a cena “${scene.name}”...`);
 }
-function applyScene(scene) {
+function applyScene(scene, initial = false) {
   const storedSlots = Array.isArray(scene.slots) ? scene.slots.slice(0, SLOT_LIMIT) : [];
   let slotCount = Number.isInteger(scene.slotCount)
     ? Math.max(1, Math.min(SLOT_LIMIT, scene.slotCount))
@@ -3490,8 +3658,14 @@ function applyScene(scene) {
 
     worker.postMessage({ type: 'modulation-enabled', channel: index, enabled: slot.modulationEnabled });
     if (slot.file && fs.existsSync(slot.file)) {
-      beginSoundFontProgress(index);
-      worker.postMessage({ type: 'load-soundfont', channel: index, file: slot.file, bank: slot.bank, program: slot.program });
+      const request = { type: 'load-soundfont', channel: index, file: slot.file, bank: slot.bank, program: slot.program };
+      if (initial) worker.postMessage({ type: 'volume-state', channel: index, value: slot.volume });
+      if (initial && !startupExpectedChannels.has(index)) {
+        pendingStartupBanks.push(request);
+      } else {
+        beginSoundFontProgress(index);
+        worker.postMessage(request);
+      }
     } else if (slot.file) {
       missingFiles++;
       row.name.setText(`${path.basename(slot.file)} · arquivo ausente`);
@@ -3932,6 +4106,13 @@ function installCompactUi() {
 }
 
 worker.on('message', message => {
+  if (loadingStartupBank && message.channel === loadingStartupBank.channel &&
+      (message.type === 'loaded' || (message.type === 'error' && message.operation === 'load-soundfont'))) {
+    const previous = loadingStartupBank;
+    loadingStartupBank = null;
+    setImmediate(loadNextStartupBank);
+    if (slots[message.channel]?.file !== previous.file) return;
+  }
   if (message.type === 'audio-diagnostic') {
     writeAudioWorkerLog(message.message);
     return;
@@ -4106,7 +4287,7 @@ worker.on('message', message => {
     const bufferText = `${message.periodSize || selectedAudioBufferProfile().periodSize}×${message.periods || selectedAudioBufferProfile().periods}`;
     setStartupProgress(`FluidSynth pronto em ${message.label} · buffer ${bufferText}.`, 20);
     writeAudioWorkerLog(`AUDIO READY: ${message.backend} ${message.label}`);
-    captureAudioDeviceSnapshot(`saída aberta: ${message.backend} ${message.label}`);
+    if (!fastBoot) captureAudioDeviceSnapshot(`saída aberta: ${message.backend} ${message.label}`);
     picoreStartupLog(`saída de áudio pronta (${message.backend} ${message.label})`);
     clearTimeout(audioStartupTimer);
     status.setText(audioDevices.length
@@ -4114,14 +4295,16 @@ worker.on('message', message => {
       : 'FluidSynth nativo pronto, mas nenhuma saída real foi detectada no ALSA ou PulseAudio/PipeWire.');
     if (!startupSceneLoadAttempted) {
       startupSceneLoadAttempted = true;
-      adjustSystemVolume('init');
-      const initialScene = readScenes().find(scene => scene.name === DEFAULT_SCENE_NAME);
-      const validInitialChannels = (initialScene?.slots || []).slice(0, SLOT_LIMIT)
-        .map((part, index) => part.file && fs.existsSync(part.file) ? index : -1)
-        .filter(index => index >= 0);
+      // The SamNat PWM PCM has no mixer. Avoid polling five nonexistent controls.
+      if (!fastBoot || !/SamNat PWM/i.test(message.label)) adjustSystemVolume('init');
+      const initialScene = earlyAudio?.scene ?? readScenes().find(scene => scene.name === DEFAULT_SCENE_NAME);
+      const validInitialChannels = startupChannels(initialScene);
       if (validInitialChannels.length) {
         expectStartupSoundFonts(validInitialChannels, `FluidSynth pronto · carregando ${validInitialChannels.length} timbre(s) da cena inicial com buffer ${bufferText}…`);
-        setTimeout(() => loadSceneByName(DEFAULT_SCENE_NAME), 0);
+        // This engine is new. clear-all would unload the preloaded banks and
+        // reset each controller on all eight channels before the first note.
+        if (fastBoot) applyScene(initialScene, true);
+        else setTimeout(() => loadSceneByName(DEFAULT_SCENE_NAME), 0);
       } else if (systemSoundFont) {
         expectStartupSoundFonts([0], `FluidSynth pronto · carregando ${path.basename(systemSoundFont)} com buffer ${bufferText}…`);
         slots[0].file = systemSoundFont;
@@ -4169,7 +4352,7 @@ worker.on('message', message => {
     slot.syncingPreset = false;
     setProgramOptions(slot, message.presets, message.bank, message.program);
     slot.loaded = true;
-    if (startupExpectedChannels.has(message.channel)) {
+    if (!startupDialogReleased && startupExpectedChannels.has(message.channel)) {
       startupLoadedChannels.add(message.channel);
       picoreStartupLog(`SoundFont inicial carregado no slot ${message.channel + 1}`);
       updateStartupSoundFontProgress(message.channel, 100);
@@ -4266,8 +4449,8 @@ function picoreStartupLog(stage) {
     console.log(`[boot +${uptime}] SamNat: ${stage}`);
   }
 }
-picoreStartupLog('detectando saídas de áudio');
-refreshAudioDevices();
+picoreStartupLog('atualizando lista de saídas de áudio');
+refreshAudioDevices(true);
 picoreStartupLog('preparando cena inicial');
 ensureDefaultScene();
 refreshScenes(DEFAULT_SCENE_NAME);

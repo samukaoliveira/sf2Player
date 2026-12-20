@@ -11,6 +11,116 @@ FluidSynth, ALSA userspace, ferramentas de teste e fontes tipográficas. Os SF2
 ficam fora da extensão, em `tce/samnat-synth-data/soundfonts`, para persistirem
 sem fazer parte do sistema em RAM.
 
+## Pendrive com instalador para o microSD
+
+Para a versão otimizada do Pi 3B+, use a imagem
+`raspicore/release-picore/fast/SamNatSynth-Pi3BPlus-piCore-fast.img.gz`.
+**A cópia da imagem gerada antes desta correção ainda contém a linha de
+`initramfs` longa; recrie a imagem com `build-picore-fast-image.sh` antes de
+gravá-la novamente. O pendrive corrigido diretamente já usa `r.gz,m.gz,e.gz`
+e não precisa ser regravado.**
+Ela contém o piCore64 14.1, o kernel 6.1.68, o driver SamNat PWM de 8 bits,
+o LCD tft35a a 270°, a calibração inicial e a seleção de timbres do instalador
+USB. O boot é local, com DHCP e restauração de mydata desativados. A imagem
+ocupa 6468 MiB descompactada. A ponte touch inverte X e Y para acompanhar a
+orientação. Use um pendrive e um microSD de 8 GB ou mais.
+
+1. No [Raspberry Pi Imager](https://www.raspberrypi.com/documentation/computers/imager.html),
+   escolha **Usar imagem personalizada**, abra o arquivo `.img.gz` e selecione o
+   pendrive. **A gravação apaga o conteúdo do pendrive.** Aguarde a verificação.
+2. Ligue o Pi pelo pendrive com o slot de cartão vazio. Quando o Synth abrir,
+   insira o cartão no slot microSD da placa.
+3. Abra **Configurações → Instalar no microSD**. Confira a capacidade e o ID.
+   Se necessário, toque em **Detectar cartão**. Toque em **Continuar** e,
+   somente se puder perder todos os arquivos do cartão, em **Apagar e instalar**.
+4. Mantenha as duas mídias conectadas até aparecer **microSD pronto**. Feche o
+   painel e desligue pelo botão de energia do Synth. Depois de desligado, retire
+   o pendrive e ligue o Pi com o microSD.
+
+O instalador exige a marca de boot USB e o TCE montado em um dispositivo USB.
+Só aceita o slot `/dev/mmcblk0` identificado como SD gravável. A detecção
+funciona mesmo com partições ArkOS montadas; depois da confirmação de apagar e
+instalar, desmonta as partições e mantém acesso exclusivo ao cartão. Confere
+novamente a identidade do cartão antes de gravar.
+A partição de dados ocupa o espaço disponível após os 68 MiB iniciais, em
+cartões com até 2 TiB menos um setor (MBR). O instalador copia as extensões,
+o driver, os timbres, a calibração e as cenas e preferências salvas. Ajusta os
+caminhos do TCE nas cenas. Arquivos de outras mídias continuam dependendo delas.
+O boot do cartão usa a configuração preparada no pendrive, com a tela a 270°.
+Ao mudar de 90° para 270°, a ponte touch inverte X e Y para acompanhar a
+orientação da tela.
+
+Depois da cópia, o instalador remonta os dados para leitura e compara os
+arquivos com os originais. Grava e relê o boot e publica a tabela de partições
+por último. Se a instalação for interrompida, desligue, retire o cartão e
+reinicie pelo pendrive para repetir. O cartão instalado usa
+`tce=mmcblk0p2` e o rótulo `piCore64_SD`. O botão de instalação fica disponível
+somente no pendrive. Os erros ficam em `tce/samnat-synth-data/logs/startup.log`.
+
+### Medir o tempo até tocar
+
+O log encontrado na versão Buildroot em 19/12/2026 permite comparar etapas
+compartilhadas pelo app. O registro original de 80 s do piCore está indisponível.
+Os intervalos abaixo vêm de uma execução do Buildroot e não são uma previsão de ganho.
+
+| Intervalo no audio-worker.log | Tempo |
+| --- | ---: |
+| Seleção da saída até o evento online recebido pela interface | 16,635 s |
+| Pedido ao motor até a confirmação da saída | 0,516 s |
+| Início da carga do piano até a leitura de presets | 0,269 s |
+| Seleção do preset de piano até a seleção do último preset | 14,426 s |
+
+O evento online era tratado pela mesma thread que construía a tela. O tempo
+inclui a espera pelo processamento de eventos. O app agora pede a abertura do
+áudio antes de construir os painéis e carrega em paralelo os bancos audíveis.
+O motor novo dispensa a limpeza inicial de oito canais. A interface é liberada
+quando todas as partes audíveis estão prontas. As partes com volume zero são
+carregadas uma por vez em seguida. Se todas estiverem mudas, carrega todas sem
+mudar os volumes. O primeiro toque de uma parte ainda em carga pode esperar
+pela leitura do arquivo. O áudio direto por MIDI evita a fila de comandos quando
+a porta do FluidSynth está disponível.
+
+O empacotador reúne o JavaScript do NodeGui, remove ferramentas de compilação
+e usa [SquashFS](https://docs.kernel.org/filesystems/squashfs.html) com gzip e
+blocos de 64 KiB. A extensão gerada passou de 92,02 MiB e 9940 inodes para
+64,26 MiB e 1260 inodes incluindo o instalador. O piCore percorre essa árvore
+no carregamento das extensões. O teste físico mede o efeito sobre o tempo.
+
+Para comparar USB e microSD, faça três partidas a frio de cada mídia com o
+mesmo controlador e a mesma cena. Cronometre da alimentação até a tela liberar
+e toque uma nota no controlador. Depois de desligar, monte a partição de dados
+no Ubuntu e execute a partir de `prototipo-nativo` com uma mídia por vez.
+
+```sh
+python3 raspicore/analyze-picore-boot.py
+```
+
+O comando também aceita o caminho de `startup.log`. Os tempos de `/proc/uptime`
+começam no Linux. A diferença entre o cronômetro e a marca de liberação da
+interface ajuda a estimar a fase anterior ao Linux. As tarefas simultâneas
+aparecem intercaladas. A primeira nota encaminhada indica atividade MIDI.
+Confirme o som na saída física. Para ativar os diagnósticos completos e a
+sequência original de carga do aplicativo, crie o arquivo vazio
+`tce/samnat-synth-data/boot-diagnostic`. Remova-o para voltar ao modo rápido.
+
+### Recriar a imagem otimizada
+
+A partir de `prototipo-nativo`, execute `./raspicore/build-picore-fast-image.sh`.
+O script usa a extensão ARM64 original em `raspicore/release-picore` como
+base, inclusive seus binários nativos. Para atualizar apenas o JavaScript e o
+instalador na extensão otimizada, execute `./raspicore/package-picore-fast.sh`.
+Uma imagem criada sem os arquivos de instalação do cartão requer a geração
+da imagem completa. Os dois scripts preservam a extensão de referência.
+
+O gerador usa `~/Downloads/piCore64-14.1.0.img`, `~/picore-kernel-6.1.68`
+(fontes configurados em `src` e extensão ALSA com checksum),
+`.cache/picore-lcd` (overlay, extensões e checksums) e `soundfonts`.
+Para mudar esses caminhos, use `PICORE_IMAGE`, `PICORE_KERNEL`, `PICORE_LCD`
+e `SAMNAT_SOUNDFONTS_DIR`. As ferramentas incluem o compilador cruzado
+ARM64 com libc estática, make, dtc, kmod, esbuild, squashfs-tools, Python 3,
+cpio, mtools, e2fsprogs, fallocate e pigz. A compactação libera trechos já
+lidos do ext4 temporário para reduzir o pico de uso do SSD.
+
 ## 1. Gerar o pacote piCore
 
 No Ubuntu, na pasta `prototipo-nativo`, rode o comando único:
@@ -198,6 +308,13 @@ nesse caso o app pode escolher essa saída em vez do HDMI. Os arquivos
 `config.before-samnat-lcd.txt` e `onboot.before-samnat-lcd.lst` preservam a
 configuração anterior. O funcionamento e a calibração do toque precisam ser
 verificados com a tela conectada e alimentação adequada.
+
+Para colocar a imagem rápida existente em 270° e atualizar também o boot do
+instalador microSD, execute com as duas partições montadas:
+
+    sudo ./raspicore/set-picore-display-270-usb.sh /media/$USER/piCore64_14 /media/$USER/piCore64_TCE
+
+O script guarda cópias da configuração e da imagem FAT anteriores.
 
 No dispositivo, abra **Configurações > Tela · 270°** para testar a orientação
 invertida. O Pi reinicia e mostra um botão de confirmação por 60 segundos. Se

@@ -1,0 +1,78 @@
+#!/bin/sh
+# Run from the active USB tce directory by samnat-install-sd.
+set -eu
+mode=$1
+data=samnat-synth-data
+prefs=$data/home/.samnat-synth
+if [ "$mode" = check ]; then
+    [ -x /usr/sbin/mke2fs ]
+    [ -f "$data/autostart" ]
+    [ -s "$data/kernel/snd-samnat-pwm-audio.ko" ]
+    [ -s "$data/soundfonts/Pianos/k-pc88.sf2" ]
+    grep -qx 'SamNatSynth.tcz' onboot.lst
+    (cd "$data" && md5sum -c sd-boot.fat.md5.txt)
+    (cd optional && md5sum -c SamNatSynth.tcz.md5.txt \
+        alsa-modules-6.1.68-piCore-v8.tcz.md5.txt \
+        graphics-6.1.68-piCore-v8.tcz.md5.txt \
+        touchscreen-6.1.68-piCore-v8.tcz.md5.txt)
+    exit 0
+fi
+case "$mode" in
+    copy) start=12; message='Copiando timbres' ;;
+    verify) start=54; message='Verificando timbres' ;;
+    *) exit 2 ;;
+esac
+dest=$2/tce
+if [ "$mode" = copy ]; then
+    mkdir -p "$dest/ondemand" "$dest/optional" "$dest/$data/kernel" \
+        "$dest/$data/logs" "$dest/$prefs" "$dest/$data/soundfonts"
+fi
+
+process_file() {
+    [ -f "$1" ] && [ ! -L "$1" ] || exit 1
+    if [ "$mode" = copy ]; then
+        cp "$1" "$dest/$1"
+    else
+        cmp "$1" "$dest/$1"
+    fi
+}
+
+for item in onboot.lst optional/*.tcz optional/*.tcz.dep optional/*.tcz.md5.txt \
+    "$data/autostart" "$data/kernel/snd-samnat-pwm-audio.ko"; do
+    process_file "$item"
+done
+for item in "$data/touch-calibration" "$prefs/settings.json"; do
+    if [ -f "$item" ]; then process_file "$item"; fi
+done
+
+# Scenes store absolute paths. The new home and soundfont library live on the SD.
+if [ -f "$prefs/scenes.json" ]; then
+    rewrite_scenes() {
+        sed "s|$(pwd -P)/|/mnt/mmcblk0p2/tce/|g" "$prefs/scenes.json"
+    }
+    if [ "$mode" = copy ]; then
+        rewrite_scenes > "$dest/$prefs/scenes.json"
+    else
+        rewrite_scenes | cmp - "$dest/$prefs/scenes.json"
+    fi
+fi
+
+total=$(find "$data/soundfonts" -type f | wc -l)
+[ "$total" -gt 0 ]
+done_count=0
+copy_banks() {
+    local entry
+    for entry in "$1"/*; do
+        [ ! -L "$entry" ] || exit 1
+        if [ -d "$entry" ]; then
+            if [ "$mode" = copy ]; then mkdir -p "$dest/$entry"; fi
+            copy_banks "$entry"
+        elif [ -f "$entry" ]; then
+            process_file "$entry"
+            done_count=$((done_count + 1))
+            printf '%d %s · %d/%d\n' "$((start + 40 * done_count / total))" "$message" "$done_count" "$total"
+        fi
+    done
+}
+copy_banks "$data/soundfonts"
+[ "$done_count" -eq "$total" ]

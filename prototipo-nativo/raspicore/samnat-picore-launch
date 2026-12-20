@@ -14,6 +14,13 @@ if [ -z "$TCE_DIR" ] || [ ! -d "$TCE_DIR" ]; then
 fi
 
 DATA_ROOT="$TCE_DIR/samnat-synth-data"
+export SAMNAT_SD_INSTALLER=0
+case "$TCE_DIR" in
+	/mnt/sd[a-z]2/tce)
+		if [ -s "$DATA_ROOT/sd-boot.fat" ] && grep -qw 'samnat_install=usb' /proc/cmdline; then
+			SAMNAT_SD_INSTALLER=1
+		fi ;;
+esac
 LOG="$DATA_ROOT/logs/startup.log"
 mkdir -p "$(dirname "$LOG")"
 boot_mark() {
@@ -76,6 +83,17 @@ audio_module_snapshot() {
 	boot_mark "fim do diagnóstico de áudio: $1"
 }
 boot_mark 'launcher iniciado'
+export SAMNAT_FAST_BOOT=1
+if [ -f "$DATA_ROOT/boot-diagnostic" ]; then
+	SAMNAT_FAST_BOOT=0
+	boot_mark 'modo de diagnóstico completo'
+fi
+for trace in /tmp/samnat-boot.log /tmp/bootlog.txt; do
+	if [ -s "$trace" ]; then
+		echo "=== $trace ==="
+		cat "$trace"
+	fi
+done
 governor_count=0
 for governor in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
 	[ -w "$governor" ] || continue
@@ -178,7 +196,7 @@ done
 
 PWM_AUDIO_MODULE="$DATA_ROOT/kernel/snd-samnat-pwm-audio.ko"
 boot_mark "iniciando diagnóstico/carregamento de áudio; kernel=$(uname -r); módulo próprio=$PWM_AUDIO_MODULE"
-audio_module_snapshot 'antes de carregar os módulos'
+if [ "$SAMNAT_FAST_BOOT" = 0 ]; then audio_module_snapshot 'antes de carregar os módulos'; fi
 for module in snd_bcm2835 snd_seq snd_seq_midi snd_usb_audio; do
 	load_audio_module "$module"
 done
@@ -200,13 +218,27 @@ if [ -f "$PWM_AUDIO_MODULE" ]; then
 		module_status=$?
 		boot_mark "insmod do módulo ALSA PWM/DMA próprio: FALHOU (código $module_status)"
 	fi
-	boot_mark 'aguardando probe do driver PWM/DMA'
-	sleep 1
+	# A successful insmod can precede creation of the PCM node by udev.
+	attempt=0
+	while [ "$attempt" -lt 20 ]; do
+		pwm_card=$(readlink /proc/asound/SamNatPWM 2>/dev/null || true)
+		if [ -n "$pwm_card" ] && [ -c "/dev/snd/pcmC${pwm_card#card}D0p" ]; then
+			boot_mark "PWM/DMA disponível em $pwm_card"
+			break
+		fi
+		sleep 0.05
+		attempt=$((attempt + 1))
+	done
 else
 	boot_mark "módulo ALSA PWM/DMA próprio AUSENTE: $PWM_AUDIO_MODULE"
 fi
 boot_mark 'módulos de áudio processados'
-audio_module_snapshot 'depois de carregar os módulos e executar o probe'
+if [ "$SAMNAT_FAST_BOOT" = 0 ] || [ ! -r /proc/asound/pcm ] ||
+   { [ -f "$PWM_AUDIO_MODULE" ] && [ ! -d /proc/asound/SamNatPWM ]; }; then
+	audio_module_snapshot 'depois de carregar os módulos e executar o probe'
+else
+	cat /proc/asound/cards /proc/asound/pcm || true
+fi
 
 SF_DIR="$HOME/.samnat-synth/soundfonts"
 mkdir -p "$DATA_ROOT/soundfonts" "$HOME/.samnat-synth" "$SF_DIR"
@@ -239,11 +271,11 @@ find_framebuffer() {
 fi
 }
 attempt=0
-while [ "$attempt" -lt 16 ]; do
+while [ "$attempt" -lt 76 ]; do
 	find_framebuffer
 	[ -n "$FRAMEBUFFER" ] && [ -c "$FRAMEBUFFER" ] && break
 	attempt=$((attempt + 1))
-	[ "$attempt" -ge 16 ] || sleep 0.5
+	[ "$attempt" -ge 76 ] || sleep 0.1
 done
 [ -n "$FRAMEBUFFER" ] || FRAMEBUFFER=/dev/fb0
 [ -c "$FRAMEBUFFER" ] || {
@@ -292,14 +324,20 @@ if [ -n "$TOUCH_DEVICE" ]; then
 		rm -f /tmp/samnat-touch-bridge-ready /tmp/samnat-touch-calibration-active /tmp/samnat-touch-calibration-request /tmp/samnat-touch-calibration-response
 		/usr/local/bin/samnat-touch-mouse "$TOUCH_DEVICE" &
 		touch_bridge_pid=$!
-		sleep 1
-		if kill -0 "$touch_bridge_pid" 2>/dev/null; then
+		attempt=0
+		while [ ! -s /tmp/samnat-touch-bridge-ready ] && kill -0 "$touch_bridge_pid" 2>/dev/null && [ "$attempt" -lt 20 ]; do
+			sleep 0.05
+			attempt=$((attempt + 1))
+		done
+		if [ -s /tmp/samnat-touch-bridge-ready ] && kill -0 "$touch_bridge_pid" 2>/dev/null; then
 			# Pin the touch manager to a nonexistent input, while the mouse
 			# manager discovers our single-touch-to-mouse bridge and USB mice.
 			export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=/dev/input/samnat-disabled
 			export QT_QPA_EVDEV_MOUSE_PARAMETERS=abs
 			echo "SamNat: touchscreen=$TOUCH_DEVICE via bridge de mouse (PID $touch_bridge_pid)"
 		else
+			kill "$touch_bridge_pid" 2>/dev/null || true
+			touch_bridge_pid=
 			export QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS="$TOUCH_DEVICE${SAMNAT_TOUCH_PARAMETERS:+:$SAMNAT_TOUCH_PARAMETERS}"
 			echo 'SamNat: bridge de touch não iniciou; usando evdevtouch.'
 		fi
@@ -323,9 +361,9 @@ else
 	dmesg 2>/dev/null | grep -iE 'ads7846|xpt2046|spi0' | tail -20 || true
 fi
 
-boot_mark 'hardware preparado; iniciando AppRun'
 /usr/local/bin/samnat-splash "$FRAMEBUFFER" "$APP_ROOT/share/samnat/boot-logo.ppm" 90 || echo 'SamNat: falha ao mostrar logo (90%).'
 if [ -n "${touch_bridge_pid:-}" ]; then
 	trap 'kill "$touch_bridge_pid" 2>/dev/null || true' EXIT
 fi
+boot_mark 'hardware preparado; iniciando AppRun'
 "$APP_ROOT/AppRun"

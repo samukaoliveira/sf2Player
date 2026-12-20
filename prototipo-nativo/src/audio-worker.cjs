@@ -3,6 +3,16 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const { parentPort } = require('worker_threads');
 
+function bootMark(stage) {
+  if (process.env.SAMNAT_FAST_BOOT !== '1') return;
+  // Console messages through parentPort are timestamped too late when Qt is busy.
+  try {
+    const uptime = fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0];
+    fs.writeSync(1, `[boot +${uptime}s] áudio: ${stage}\n`);
+  } catch (_) { /* Optional boot trace. */ }
+}
+bootMark('worker executando');
+
 const CHANNELS = 8;
 const FILE_MIDI_CHANNEL_BASE = CHANNELS;
 const FILE_MIDI_CHANNELS = 16;
@@ -386,7 +396,10 @@ async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
     await shellReady;
     // The shell prompt can arrive just before FluidSynth reports that the
     // selected backend failed to open its audio device.
-    await new Promise(resolve => setTimeout(resolve, 300));
+    // Our C adapter emits the prompt only after new_fluid_audio_driver succeeds.
+    if (process.env.SAMNAT_FAST_BOOT !== '1' || !process.env.SAMNAT_FLUIDSYNTH_ENGINE) {
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
     if (audioDriverError) {
       reportAudioDiagnostic(`ENGINE ATTEMPT FAILED AFTER PROMPT: output=${target.label}; ALSA/driver stderr=${audioDriverError}`);
       throw new Error(`FluidSynth iniciou, mas não abriu a saída ${target.label}: ${audioDriverError}`);
@@ -397,6 +410,7 @@ async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
 
   reportAudioDiagnostic(`ENGINE ATTEMPT READY: backend=${audio.driver} output=${target.label} period=${bufferSettings.periodSize}x${bufferSettings.periods}`);
   reportOutputErrors = true;
+  bootMark(`PCM aberta em ${audio.device || target.label}`);
   parentPort.postMessage({ type: 'ready', backend: audio.driver, label: target.label,
     periodSize: bufferSettings.periodSize, periods: bufferSettings.periods });
 }
@@ -465,7 +479,7 @@ async function stopEngine() {
   });
 }
 
-async function loadSoundFont(channel, file, requestedBank = 0, requestedProgram = 0) {
+async function getSoundFont(channel, file) {
   if (!Number.isInteger(channel) || channel < 0 || channel >= CHANNELS) throw new Error('Canal inválido.');
   const filename = path.resolve(file);
   const key = filename.toLowerCase();
@@ -478,6 +492,7 @@ async function loadSoundFont(channel, file, requestedBank = 0, requestedProgram 
     // Avoid FluidSynth's default preset refresh across every MIDI channel.
     // Loading a second SF2 with refresh enabled can replace the first channel's
     // selected preset when both fonts contain the same bank/program.
+    bootMark(`início SF2 ${channel + 1} ${path.basename(filename)}`);
     const output = await loadSoundFontCommand(channel, filename);
     const idMatch = output.match(/loaded SoundFont has ID\s+(\d+)/i);
     if (!idMatch) throw new Error(`FluidSynth não confirmou a carga do SF2 “${path.basename(filename)}”. ${output.slice(-1000)}`);
@@ -488,10 +503,16 @@ async function loadSoundFont(channel, file, requestedBank = 0, requestedProgram 
     if (!presets.length) throw new Error(`FluidSynth carregou “${path.basename(filename)}”, mas não encontrou presets.`);
     entry = { id, presets };
     soundFonts.set(key, entry);
+    bootMark(`SF2 residente ${channel + 1} ${path.basename(filename)}`);
   } else {
     parentPort.postMessage({ type: 'soundfont-progress', channel, progress: 100, cached: true });
   }
 
+  return { entry, filename };
+}
+
+async function loadSoundFont(channel, file, requestedBank = 0, requestedProgram = 0) {
+  const { entry, filename } = await getSoundFont(channel, file);
   const bank = Number.isInteger(Number(requestedBank)) ? Number(requestedBank) : 0;
   const program = Number.isInteger(Number(requestedProgram)) ? Number(requestedProgram) : 0;
   const requested = entry.presets.find(preset => preset.bank === bank && preset.program === program);
@@ -826,6 +847,15 @@ async function handleMessage(message) {
     if (message.type === 'audio-device') {
       reportAudioDiagnostic(`AUDIO DEVICE REQUEST: ${message.output?.label || '(no label)'} device=${message.output?.sink || message.output?.device || '(none)'}`);
       await selectAudioDevice(message.output);
+      if (audioDevice && Array.isArray(message.preload)) {
+        for (const { channel, file } of message.preload) {
+          try { await getSoundFont(channel, file); }
+          catch (error) {
+            // A normal load will retry and offer the existing manual fallback.
+            reportAudioDiagnostic(`SF2 preload: ${error.message}`);
+          }
+        }
+      }
       return;
     }
     if (message.type === 'audio-buffer-profile-drain') {

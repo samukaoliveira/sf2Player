@@ -35,7 +35,7 @@ install -m 0644 "$CACHE_DIR/tft35a.dtbo" "$BOOT_MOUNT/overlays/tft35a.dtbo"
 
 # tft35a defines both ILI9486 and ADS7846; do not enable a second SPI overlay.
 sed -i -E '/^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:|$)/s/^/# SamNat anterior: /' "$BOOT_MOUNT/config.txt"
-printf '\n[all]\n# SamNat: LCD35-show MPI3501 e XPT2046\ndtparam=spi=on\ndtoverlay=tft35a,rotate=90\n' >> "$BOOT_MOUNT/config.txt"
+printf '\n[all]\n# SamNat: LCD35-show MPI3501 e XPT2046\ndtparam=spi=on\ndtoverlay=tft35a,rotate=270\n' >> "$BOOT_MOUNT/config.txt"
 
 TEMP_LIST=$(mktemp "$TCE/.samnat-onboot.XXXXXX")
 awk -v graphics="graphics-$KERNEL.tcz" -v touch="touchscreen-$KERNEL.tcz" '

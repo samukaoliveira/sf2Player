@@ -23,6 +23,13 @@ Ubuntu. Abra sua partição `piCore64_TCE` e execute, na pasta
 sudo ./raspicore/update-picore-usb.sh
 ```
 
+O empacotamento rápido recompila `samnat-fluidsynth.c` com
+`aarch64-linux-gnu-gcc` e usa a biblioteca ARM64 da extensão original.
+Para os cabeçalhos, instale `libfluidsynth-dev` no Ubuntu ou indique em
+`SAMNAT_FLUIDSYNTH_INCLUDE` o diretório que contém `fluidsynth.h` e
+`fluidsynth/`. O script também reconhece os cabeçalhos extraídos em
+`.cache/picore-headers/usr/include`.
+
 Os comandos reaproveitam o runtime ARM64, atualizam o pacote do Synth no
 pendrive e conferem a cópia. Não gravam a imagem nem copiam os SF2 de novo.
 
@@ -58,6 +65,15 @@ a espessura do tema do Qt.
 Por padrão o DATA do Carbon (CC 10) não muda os seletores. O toque continua
 ativo. Para reativar a navegação MIDI, inicie o aplicativo com a variável
 `SAMNAT_MIDI_SELECT_NAV=1`.
+
+O ícone de som abre o ganho mestre. Os botões ajustam 5% por toque em duas
+curvas logarítmicas, de −45 dB (0%) a −7 dB (50%) e de −7 dB a +5 dB (100%).
+O CC7 de qualquer entrada e canal MIDI controla o mesmo ganho da saída inteira.
+O painel mostra a origem, o canal, o CC e o valor recebido. Se o fader
+enviar outro CC, toque em **Aprender CC** e mova o fader. A associação
+extra vale para essa porta e é salva. Para removê-la, aprenda o CC7.
+O adaptador aplica o ajuste às vozes em execução e consulta o ganho no
+sintetizador. A tela mostra **Ganho confirmado** quando a leitura confere.
 
 ## Pendrive com instalador para o microSD
 

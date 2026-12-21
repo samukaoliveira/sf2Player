@@ -270,7 +270,7 @@ static int already_mounted(const char *device, char root[PATH_MAX]) {
     return found;
 }
 
-static int connected_usb_root(char root[PATH_MAX]) {
+static int connected_usb_root(char root[PATH_MAX], int keep_mounted) {
     char active[PATH_MAX], active_root[PATH_MAX], device[64];
     if (active_tce(active, active_root) && usb_device(active, device, sizeof device) &&
         valid_usb_tce(active_root)) {
@@ -283,6 +283,8 @@ static int connected_usb_root(char root[PATH_MAX]) {
     struct dirent *entry;
     int matches = 0;
     char selected[PATH_MAX] = {0};
+    char preserved[PATH_MAX] = {0};
+    int preserved_owned = 0;
     while ((entry = readdir(blocks))) {
         if (strncmp(entry->d_name, "sd", 2) || entry->d_name[2] < 'a' ||
             entry->d_name[2] > 'z' || entry->d_name[3]) continue;
@@ -321,12 +323,21 @@ static int connected_usb_root(char root[PATH_MAX]) {
                 umount2(candidate, 0);
                 rmdir(candidate);
             }
+            if (preserved_owned) {
+                umount2(preserved, 0);
+                rmdir(preserved);
+            }
             closedir(blocks);
             fail("Conecte apenas um pendrive instalador do SamNat.");
         }
         if (owned) {
-            strcpy(usb_target, candidate);
-            usb_mounted = usb_created = 1;
+            if (keep_mounted) {
+                strcpy(preserved, candidate);
+                preserved_owned = 1;
+            } else {
+                strcpy(usb_target, candidate);
+                usb_mounted = usb_created = 1;
+            }
         }
         strcpy(selected, candidate);
     }
@@ -390,7 +401,7 @@ static void connected_update(const char *expected_token, int probe) {
             close(card);
             fail("A pasta TCE atual não pertence ao microSD do SamNat.");
         }
-        connected_usb_root(source_root);
+        connected_usb_root(source_root, 0);
     }
 
     char source_tce[PATH_MAX], destination_tce[PATH_MAX];
@@ -519,6 +530,22 @@ static void publish_boot(int card, int boot, uint64_t bytes) {
 }
 
 int main(int argc, char **argv) {
+    int mount_soundfont_usb = argc == 2 && !strcmp(argv[1], "--mount-soundfont-usb");
+    if (mount_soundfont_usb) {
+        if (geteuid()) fail("O acesso ao pendrive precisa ser iniciado pelo sistema do SamNat.");
+        clearenv();
+        setenv("PATH", "/usr/sbin:/sbin:/bin:/usr/bin", 1);
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        char root[PATH_MAX], soundfonts[PATH_MAX];
+        connected_usb_root(root, 1);
+        if (snprintf(soundfonts, sizeof soundfonts, "%s/tce/samnat-synth-data/soundfonts", root) >=
+            (int)sizeof soundfonts) fail("Caminho dos timbres no pendrive inválido.");
+        struct stat dir;
+        if (stat(soundfonts, &dir) || !S_ISDIR(dir.st_mode))
+            fail("A pasta de timbres não existe no pendrive SamNat.");
+        printf("%s\n", soundfonts);
+        return 0;
+    }
     int connected_probe = argc == 2 && !strcmp(argv[1], "--check-connected-update");
     int connected_apply = argc == 3 && !strcmp(argv[1], "--apply-connected-update");
     if (connected_probe || connected_apply) {

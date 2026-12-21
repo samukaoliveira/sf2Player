@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <fluidsynth.h>
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -112,10 +113,22 @@ static void handle(char *line) {
     else if (!strcmp(argv[0], "cc")) rc = fluid_synth_cc(synth, ch, a, b);
     else rc = fluid_synth_pitch_bend(synth, ch, a);
     if (rc != FLUID_OK) puts("Error: MIDI operation failed");
+  } else if (!strcmp(argv[0], "gain")) {
+    char *end;
+    errno = 0;
+    float gain = argc == 2 ? strtof(argv[1], &end) : -1.0f;
+    if (argc != 2 || errno || end == argv[1] || *end || !isfinite(gain) ||
+        gain < 0.0f || gain > 10.0f) {
+      puts("Error: invalid gain");
+      return;
+    }
+    fluid_synth_set_gain(synth, gain);
+    printf("gain: %.9g\n", fluid_synth_get_gain(synth));
   } else if (!strcmp(argv[0], "set") && argc >= 3) {
     int enabled = atoi(argv[2]) != 0;
     if (!strcmp(argv[1], "synth.reverb.active")) fluid_synth_reverb_on(synth, -1, enabled);
     else if (!strcmp(argv[1], "synth.chorus.active")) fluid_synth_chorus_on(synth, -1, enabled);
+    else puts("Error: unsupported setting");
   } else if (!strcmp(argv[0], "voice_count")) {
     printf("voice_count: %d\n", fluid_synth_get_active_voice_count(synth));
   } else if (!strcmp(argv[0], "fonts")) {
@@ -125,7 +138,7 @@ static void handle(char *line) {
     }
   } else if (!strcmp(argv[0], "unload") && argc >= 2) {
     if (fluid_synth_sfunload(synth, atoi(argv[1]), 1) != FLUID_OK) puts("Error: unload failed");
-  }
+  } else puts("Error: unsupported command");
 }
 
 static int configure_settings(int argc, char **argv) {

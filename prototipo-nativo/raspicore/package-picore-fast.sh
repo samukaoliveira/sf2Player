@@ -16,6 +16,21 @@ modules=$work/node_modules
 mv "$dist/node_modules" "$modules"
 gui=@nodegui/nodegui
 target=$dist/node_modules
+# The worker and its command adapter must be updated together. Use the
+# ARM64 library from the TCZ and only the public headers from the host.
+headers=${SAMNAT_FLUIDSYNTH_INCLUDE:-$project/.cache/picore-headers/usr/include}
+if [[ ! -f "$headers/fluidsynth.h" ]]; then headers=/usr/include; fi
+if [[ ! -f "$headers/fluidsynth.h" ]]; then
+    echo 'Instale libfluidsynth-dev ou indique os cabeçalhos com SAMNAT_FLUIDSYNTH_INCLUDE.' >&2
+    exit 1
+fi
+mkdir "$work/include"
+ln -s "$(realpath "$headers")"/{fluidsynth.h,fluidsynth} "$work/include/"
+# Transitive libraries use piCore's newer glibc. Resolve the adapter's
+# symbols here and leave the shared libraries' own imports to piCore.
+aarch64-linux-gnu-gcc -std=c11 -O3 -mcpu=cortex-a53 -Wall -Wextra -pthread -s \
+    -I"$work/include" "$here/samnat-fluidsynth.c" -o "$app/bin/samnat-fluidsynth" \
+    -Wl,--allow-shlib-undefined "$app/lib/audio/libfluidsynth.so.3"
 for file in "$app/qode" "$app/bin/samnat-fluidsynth" "$app/lib/audio/libasound.so.2" \
     "$modules/$gui/build/Release/nodegui_core.node" "$modules/midi/build/Release/midi.node"; do
     LC_ALL=C readelf -h "$file" | grep -q 'Machine:.*AArch64' || { echo "ARM64 ausente: $file" >&2; exit 1; }

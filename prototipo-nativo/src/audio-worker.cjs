@@ -17,6 +17,9 @@ const CHANNELS = 8;
 const FILE_MIDI_CHANNEL_BASE = CHANNELS;
 const FILE_MIDI_CHANNELS = 16;
 const SAMPLE_RATE = 44100;
+const SF2_TOTAL_RAM_BUDGET_MB = Math.max(64,
+  Number.parseInt(process.env.SAMNAT_SF2_RAM_BUDGET_MB, 10) || 800);
+const RETIRED_SF2_GRACE_MS = 5000;
 let audioBufferSettings = {
   periodSize: Number.parseInt(process.env.SAMNAT_AUDIO_PERIOD_SIZE, 10) || 256,
   periods: Number.parseInt(process.env.SAMNAT_AUDIO_PERIODS, 10) || 4
@@ -33,8 +36,10 @@ let audioCpuLayoutId = AUDIO_CPU_LAYOUTS[process.env.SAMNAT_CPU_LAYOUT]
 // ceiling at the measured real-time limit so FluidSynth steals lower-priority
 // voices before rendering load starts delaying incoming notes.
 const SYNTH_POLYPHONY = 160;
-// Limit the master gain to preserve headroom when MIDI parts are layered.
-const SYNTH_MASTER_GAIN = 0.2;
+const configuredMasterGainDb = Number.parseFloat(process.env.SAMNAT_MASTER_GAIN_DB);
+const initialMasterGainDb = Number.isFinite(configuredMasterGainDb)
+  ? Math.max(-45, Math.min(5, configuredMasterGainDb)) : -14;
+let synthMasterGain = Math.pow(10, initialMasterGainDb / 20);
 const soundFonts = new Map();
 const channelPresets = new Map();
 const channelVolumes = new Map(Array.from({ length: CHANNELS }, (_, channel) => [channel, 85]));
@@ -42,6 +47,8 @@ const channelModulationEnabled = new Map(Array.from({ length: CHANNELS }, (_, ch
 const channelModulationValues = new Map(Array.from({ length: CHANNELS }, (_, channel) => [channel, 0]));
 const activeKeyboardNotes = new Map();
 const activeMidiNotes = new Map();
+const activeExternalNotes = new Map();
+const retiredSoundFonts = new Map();
 let fileMidiSoundFontId = null;
 const fileMidiBanks = Array.from({ length: FILE_MIDI_CHANNELS }, () => ({ msb: 0, lsb: 0 }));
 let audioDevice = null;
@@ -65,6 +72,10 @@ let latestAudioBufferProfile = null;
 let audioBufferDrainQueued = false;
 let closing = false;
 let audioTestAssignments = null;
+let audioTestTarget = null;
+let soundFontCleanupTimer = null;
+let latestMasterGainRequest = null;
+let masterGainDrainQueued = false;
 let latencyWaiters = new Map();
 let latencyResultBuffer = '';
 
@@ -109,7 +120,7 @@ function armLatencyProbe(probe, child) {
 reportAudioDiagnostic(`AUDIO WORKER BOOT: pid=${process.pid} kernel=${(() => {
   try { return fs.readFileSync('/proc/sys/kernel/osrelease', 'utf8').trim(); }
   catch (error) { return `unavailable (${error.message})`; }
-})()} period=${audioBufferSettings.periodSize}x${audioBufferSettings.periods} cpu-layout=${audioCpuLayoutId} alsa-config=${process.env.ALSA_CONFIG_PATH || '(default)'}`);
+})()} period=${audioBufferSettings.periodSize}x${audioBufferSettings.periods} cpu-layout=${audioCpuLayoutId} sf2-budget=${SF2_TOTAL_RAM_BUDGET_MB}MB alsa-config=${process.env.ALSA_CONFIG_PATH || '(default)'}`);
 parentPort.postMessage({ type: 'audio-stage', stage: 'Preparando FluidSynth nativo...' });
 
 function sameOutput(a, b) {
@@ -224,25 +235,40 @@ async function loadSoundFontCommand(channel, filename) {
   let expectedBytes = 0;
   try { expectedBytes = fs.statSync(filename).size; } catch (_) {}
   const initialResidentBytes = fluidSynthResidentBytes(child?.pid);
-  let lastProgress = 0;
+  const startedAt = Date.now();
+  let lastProgress = -1;
+  let lastReportAt = 0;
   const reportProgress = () => {
     const residentBytes = fluidSynthResidentBytes(child?.pid);
     if (initialResidentBytes === null || residentBytes === null || expectedBytes <= 0) return;
     const addedBytes = Math.max(0, residentBytes - initialResidentBytes);
     const progress = Math.max(lastProgress, Math.min(99, Math.floor(addedBytes * 100 / expectedBytes)));
-    if (progress === lastProgress) return;
+    const elapsedMs = Date.now() - startedAt;
+    if (progress === lastProgress && elapsedMs - lastReportAt < 1000) return;
     lastProgress = progress;
+    lastReportAt = elapsedMs;
     parentPort.postMessage({
       type: 'soundfont-progress', channel, progress,
-      residentBytes: addedBytes, expectedBytes
+      residentBytes: addedBytes, expectedBytes, elapsedMs
     });
   };
   const timer = setInterval(reportProgress, 150);
   try {
-    return await command(`load ${fluidQuote(filename)} 0`, 60000);
+    // SF2 parsing can take several minutes on the Pi 3, especially for large
+    // compressed banks on a microSD card. A fixed 60 s timeout leaves the
+    // worker believing a valid load failed while FluidSynth is still busy.
+    const sizeMiB = expectedBytes > 0 ? expectedBytes / (1024 * 1024) : 0;
+    const timeoutMs = Math.min(15 * 60 * 1000, Math.max(60 * 1000, 120 * 1000 + sizeMiB * 1000));
+    return await command(`load ${fluidQuote(filename)} 0`, timeoutMs);
   } finally {
     clearInterval(timer);
   }
+}
+
+function soundFontPresetTimeout(filename) {
+  let sizeMiB = 0;
+  try { sizeMiB = fs.statSync(filename).size / (1024 * 1024); } catch (_) {}
+  return Math.min(120000, Math.max(15000, 15000 + sizeMiB * 100));
 }
 
 function parsePresets(output) {
@@ -294,7 +320,7 @@ async function startEngineAttempt(target, bufferSettings, reportOutputErrors) {
   audioDriverError = '';
   const args = [
     ...audio.args,
-    '-m', 'alsa_seq', '-K', '24', '-r', String(SAMPLE_RATE), '-g', String(SYNTH_MASTER_GAIN), '-C', '0', '-R', '0',
+    '-m', 'alsa_seq', '-K', '24', '-r', String(SAMPLE_RATE), '-g', String(synthMasterGain), '-C', '0', '-R', '0',
     '-z', String(bufferSettings.periodSize), '-c', String(bufferSettings.periods),
     '-o', `synth.polyphony=${SYNTH_POLYPHONY}`,
     '-o', `synth.cpu-cores=${process.env.SAMNAT_PICORE === '1'
@@ -489,6 +515,7 @@ async function getSoundFont(channel, file) {
     stage: `Parte ${channel + 1}: ${entry ? 'selecionando preset de' : 'carregando'} ${path.basename(filename)}...`
   });
   if (!entry) {
+    await ensureSoundFontMemoryBudget(filename, key);
     // Avoid FluidSynth's default preset refresh across every MIDI channel.
     // Loading a second SF2 with refresh enabled can replace the first channel's
     // selected preset when both fonts contain the same bank/program.
@@ -498,13 +525,22 @@ async function getSoundFont(channel, file) {
     if (!idMatch) throw new Error(`FluidSynth não confirmou a carga do SF2 “${path.basename(filename)}”. ${output.slice(-1000)}`);
     const id = Number(idMatch[1]);
     parentPort.postMessage({ type: 'audio-stage', stage: `Parte ${channel + 1}: lendo presets de ${path.basename(filename)}...` });
-    const instruments = await command(`inst ${id}`, 15000);
-    const presets = parsePresets(instruments);
-    if (!presets.length) throw new Error(`FluidSynth carregou “${path.basename(filename)}”, mas não encontrou presets.`);
-    entry = { id, presets };
-    soundFonts.set(key, entry);
+    try {
+      const instruments = await command(`inst ${id}`, soundFontPresetTimeout(filename));
+      const presets = parsePresets(instruments);
+      if (!presets.length) throw new Error(`FluidSynth carregou “${path.basename(filename)}”, mas não encontrou presets.`);
+      entry = { id, presets, estimatedBytes: soundFontFileBytes(filename), lastUsedAt: Date.now() };
+      soundFonts.set(key, entry);
+    } catch (error) {
+      if (!/não respondeu ao comando/.test(error.message)) {
+        try { await command(`unload ${id}`, 30000); }
+        catch (cleanupError) { reportAudioDiagnostic(`SF2 PARTIAL LOAD CLEANUP FAILED: id=${id}; ${cleanupError.message}`); }
+      }
+      throw error;
+    }
     bootMark(`SF2 residente ${channel + 1} ${path.basename(filename)}`);
   } else {
+    entry.lastUsedAt = Date.now();
     parentPort.postMessage({ type: 'soundfont-progress', channel, progress: 100, cached: true });
   }
 
@@ -512,23 +548,63 @@ async function getSoundFont(channel, file) {
 }
 
 async function loadSoundFont(channel, file, requestedBank = 0, requestedProgram = 0) {
-  const { entry, filename } = await getSoundFont(channel, file);
-  const bank = Number.isInteger(Number(requestedBank)) ? Number(requestedBank) : 0;
-  const program = Number.isInteger(Number(requestedProgram)) ? Number(requestedProgram) : 0;
-  const requested = entry.presets.find(preset => preset.bank === bank && preset.program === program);
-  const preset = requested || entry.presets[0];
-  parentPort.postMessage({ type: 'audio-stage', stage: `Parte ${channel + 1}: selecionando ${preset.name} (${preset.bank}/${preset.program})...` });
-  await command(`select ${channel} ${entry.id} ${preset.bank} ${preset.program}`);
-  channelPresets.set(channel, { file: filename, bank: preset.bank, program: preset.program, presetName: preset.name });
-  await sendMidi('cc', channel, 7, Math.round((channelVolumes.get(channel) ?? 85) * 127 / 100));
-  await sendMidi('cc', channel, 1, channelModulationEnabled.get(channel) ? channelModulationValues.get(channel) ?? 0 : 0);
-  parentPort.postMessage({
-    type: 'loaded', channel, file: filename, name: path.basename(filename), id: entry.id,
-    bank: preset.bank, program: preset.program, presetName: preset.name,
-    presets: entry.presets,
-    requestedBank: bank, requestedProgram: program,
-    usedFallback: !requested
-  });
+  const previous = channelPresets.get(channel) ? { ...channelPresets.get(channel) } : null;
+  const previousAssignments = [...channelPresets.entries()].map(([partChannel, part]) => [partChannel, { ...part }]);
+  const filename = path.resolve(file);
+  const key = soundFontKey(filename);
+  let selectionChanged = false;
+  try {
+    // Keep the currently selected bank resident during the replacement load.
+    // The budget manager may evict only unassigned banks, preserving notes on
+    // the previous SF2 until the new one has loaded and been selected.
+    const { entry } = await getSoundFont(channel, filename);
+    const bank = Number.isInteger(Number(requestedBank)) ? Number(requestedBank) : 0;
+    const program = Number.isInteger(Number(requestedProgram)) ? Number(requestedProgram) : 0;
+    const requested = entry.presets.find(preset => preset.bank === bank && preset.program === program);
+    const preset = requested || entry.presets[0];
+    parentPort.postMessage({ type: 'audio-stage', stage: `Parte ${channel + 1}: selecionando ${preset.name} (${preset.bank}/${preset.program})...` });
+    await command(`select ${channel} ${entry.id} ${preset.bank} ${preset.program}`);
+    selectionChanged = true;
+    channelPresets.set(channel, { file: filename, bank: preset.bank, program: preset.program, presetName: preset.name });
+    await sendMidi('cc', channel, 7, Math.round((channelVolumes.get(channel) ?? 85) * 127 / 100));
+    await sendMidi('cc', channel, 1, channelModulationEnabled.get(channel) ? channelModulationValues.get(channel) ?? 0 : 0);
+    retiredSoundFonts.delete(key);
+    if (previous && soundFontKey(previous.file) !== key && soundFonts.has(soundFontKey(previous.file))) {
+      const previousKey = soundFontKey(previous.file);
+      const retired = retiredSoundFonts.get(previousKey) || { channels: new Set(), retiredAt: Date.now() };
+      retired.channels.add(channel);
+      retired.retiredAt = Date.now();
+      retiredSoundFonts.set(previousKey, retired);
+      if (soundFontTotalEstimatedBytes() > SF2_TOTAL_RAM_BUDGET_MB * 1024 * 1024) scheduleSoundFontCleanup();
+    }
+    parentPort.postMessage({
+      type: 'loaded', channel, file: filename, name: path.basename(filename), id: entry.id,
+      bank: preset.bank, program: preset.program, presetName: preset.name,
+      presets: entry.presets,
+      requestedBank: bank, requestedProgram: program,
+      usedFallback: !requested
+    });
+  } catch (error) {
+    // A timeout leaves the FluidSynth command interpreter in an unknown state.
+    // Stop that process before replaying the last known assignments.
+    if (/não respondeu ao comando/.test(error.message) && fluidsynth) {
+      reportAudioDiagnostic(`SF2 SWITCH TIMEOUT: restarting FluidSynth after command timeout on channel=${channel}`);
+      await stopEngine();
+    }
+    const recovered = await recoverEngineAfterSoundFontFailure(previousAssignments, channel, error);
+    if (!recovered && fluidsynth && previous && selectionChanged) {
+      try {
+        await restorePreviousChannelPreset(channel, previous);
+        await unloadUnusedSoundFonts();
+      } catch (restoreError) {
+        reportAudioDiagnostic(`SF2 SWITCH ROLLBACK FAILED: channel=${channel}; original=${error.message}; restore=${restoreError.message}`);
+      }
+    } else if (!recovered && fluidsynth) {
+      try { await unloadUnusedSoundFonts(); }
+      catch (cleanupError) { reportAudioDiagnostic(`SF2 FAILURE CLEANUP WARNING: ${cleanupError.message}`); }
+    }
+    throw error;
+  }
 }
 
 async function prepareFileMidi(file) {
@@ -536,16 +612,27 @@ async function prepareFileMidi(file) {
   const key = filename.toLowerCase();
   let entry = soundFonts.get(key);
   if (!entry) {
+    await ensureSoundFontMemoryBudget(filename, key);
     const output = await loadSoundFontCommand(FILE_MIDI_CHANNEL_BASE, filename);
     const idMatch = output.match(/loaded SoundFont has ID\s+(\d+)/i);
     if (!idMatch) throw new Error(`FluidSynth não confirmou a carga do SF2 “${path.basename(filename)}”.`);
     const id = Number(idMatch[1]);
-    const presets = parsePresets(await command(`inst ${id}`, 15000));
-    if (!presets.length) throw new Error(`O SoundFont “${path.basename(filename)}” não tem presets legíveis.`);
-    entry = { id, presets };
-    soundFonts.set(key, entry);
+    try {
+      const presets = parsePresets(await command(`inst ${id}`, soundFontPresetTimeout(filename)));
+      if (!presets.length) throw new Error(`O SoundFont “${path.basename(filename)}” não tem presets legíveis.`);
+      entry = { id, presets, estimatedBytes: soundFontFileBytes(filename), lastUsedAt: Date.now() };
+      soundFonts.set(key, entry);
+    } catch (error) {
+      if (!/não respondeu ao comando/.test(error.message)) {
+        try { await command(`unload ${id}`, 30000); }
+        catch (cleanupError) { reportAudioDiagnostic(`MIDI SF2 PARTIAL LOAD CLEANUP FAILED: id=${id}; ${cleanupError.message}`); }
+      }
+      throw error;
+    }
   }
+  entry.lastUsedAt = Date.now();
   fileMidiSoundFontId = entry.id;
+  if (soundFontTotalEstimatedBytes() > SF2_TOTAL_RAM_BUDGET_MB * 1024 * 1024) scheduleSoundFontCleanup();
   const commands = [];
   for (let channel = 0; channel < FILE_MIDI_CHANNELS; channel++) {
     fileMidiBanks[channel] = { msb: 0, lsb: 0 };
@@ -609,6 +696,108 @@ function channelsFor(channel) {
   return Number.isInteger(channel) && channel >= 0 && channel < CHANNELS ? [channel] : [...channelPresets.keys()];
 }
 
+function soundFontKey(file) {
+  return path.resolve(file).toLowerCase();
+}
+
+function soundFontFileBytes(file) {
+  try { return fs.statSync(file).size; } catch (_) { return 0; }
+}
+
+function soundFontTotalEstimatedBytes() {
+  return [...soundFonts.values()].reduce((sum, entry) => sum + (entry.estimatedBytes || 0), 0);
+}
+
+function channelHasHeldNotes(channel) {
+  const activeRoutes = [activeKeyboardNotes, activeMidiNotes, activeExternalNotes];
+  return activeRoutes.some(routes => [...routes.values()].some(channels => channels.includes(channel)));
+}
+
+async function unloadSoundFont(key, entry) {
+  if (!fluidsynth || fluidsynth.exitCode !== null) throw new Error('FluidSynth foi encerrado antes de liberar um SoundFont.');
+  await command(`unload ${entry.id}`, 60000);
+  if (soundFonts.get(key)?.id === entry.id) soundFonts.delete(key);
+  retiredSoundFonts.delete(key);
+  reportAudioDiagnostic(`SF2 UNLOADED: id=${entry.id} file=${key}`);
+}
+
+async function unloadUnusedSoundFonts(protectedKey = '', requiredBytes = 0) {
+  const budgetBytes = SF2_TOTAL_RAM_BUDGET_MB * 1024 * 1024;
+  let totalBytes = soundFontTotalEstimatedBytes();
+  if (totalBytes + requiredBytes <= budgetBytes) return 0;
+  const retainedIds = new Set();
+  if (fileMidiSoundFontId) retainedIds.add(fileMidiSoundFontId);
+  for (const [channel, part] of channelPresets) {
+    const entry = soundFonts.get(soundFontKey(part.file));
+    if (entry) retainedIds.add(entry.id);
+  }
+  let unloaded = 0;
+  const candidates = [...soundFonts.entries()]
+    .filter(([key, entry]) => key !== protectedKey && !retainedIds.has(entry.id))
+    .sort((a, b) => (a[1].lastUsedAt || 0) - (b[1].lastUsedAt || 0));
+  for (const [key, entry] of candidates) {
+    if (totalBytes + requiredBytes <= budgetBytes) break;
+    const retired = retiredSoundFonts.get(key);
+    if (retired && (Date.now() - retired.retiredAt < RETIRED_SF2_GRACE_MS || [...retired.channels].some(channelHasHeldNotes))) continue;
+    try {
+      await unloadSoundFont(key, entry);
+      totalBytes -= entry.estimatedBytes || 0;
+      unloaded++;
+    } catch (error) {
+      reportAudioDiagnostic(`SF2 EVICTION FAILED: id=${entry.id} file=${key}; ${error.message}`);
+    }
+  }
+  if (unloaded) reportAudioDiagnostic(`SF2 MEMORY CLEANUP: budget=${SF2_TOTAL_RAM_BUDGET_MB}MB estimated=${Math.ceil(totalBytes / 1048576)}MB unloaded=${unloaded}`);
+  if (totalBytes + requiredBytes > budgetBytes) {
+    reportAudioDiagnostic(`SF2 MEMORY BUDGET EXCEEDED: active-or-recent=${Math.ceil(totalBytes / 1048576)}MB next=${Math.ceil(requiredBytes / 1048576)}MB limit=${SF2_TOTAL_RAM_BUDGET_MB}MB; keeping the sound active and allowing the requested load`);
+  }
+  return unloaded;
+}
+
+async function ensureSoundFontMemoryBudget(filename, key) {
+  const requiredBytes = soundFontFileBytes(filename);
+  if (!requiredBytes) throw new Error(`Não foi possível medir o tamanho do SF2 “${path.basename(filename)}”.`);
+  await unloadUnusedSoundFonts(key, requiredBytes);
+}
+
+function scheduleSoundFontCleanup() {
+  if (soundFontCleanupTimer) clearTimeout(soundFontCleanupTimer);
+  soundFontCleanupTimer = setTimeout(() => {
+    soundFontCleanupTimer = null;
+    if (!closing) enqueueMessage({ type: 'cleanup-unused-soundfonts' });
+  }, RETIRED_SF2_GRACE_MS);
+}
+
+async function restorePreviousChannelPreset(channel, part) {
+  const { entry } = await getSoundFont(channel, part.file);
+  const preset = entry.presets.find(item => item.bank === part.bank && item.program === part.program) || entry.presets[0];
+  await command(`select ${channel} ${entry.id} ${preset.bank} ${preset.program}`);
+  channelPresets.set(channel, {
+    file: path.resolve(part.file), bank: preset.bank, program: preset.program, presetName: preset.name
+  });
+  retiredSoundFonts.delete(soundFontKey(part.file));
+  await sendMidi('cc', channel, 7, Math.round((channelVolumes.get(channel) ?? 85) * 127 / 100));
+  await sendMidi('cc', channel, 1, channelModulationEnabled.get(channel) ? channelModulationValues.get(channel) ?? 0 : 0);
+  reportAudioDiagnostic(`SF2 SWITCH ROLLBACK: channel=${channel} file=${part.file}`);
+}
+
+async function recoverEngineAfterSoundFontFailure(assignments, failedChannel, error) {
+  if (fluidsynth || !audioDevice) return false;
+  try {
+    reportAudioDiagnostic(`SF2 SWITCH RECOVERY: FluidSynth exited while loading channel=${failedChannel}; reopening output and restoring ${assignments.length} previous part(s)`);
+    soundFonts.clear();
+    channelPresets.clear();
+    await startEngine(audioDevice);
+    await restoreChannelAssignments(assignments);
+    parentPort.postMessage({ type: 'midi-output-ready' });
+    return true;
+  } catch (recoveryError) {
+    lastAudioError = recoveryError.message;
+    parentPort.postMessage({ type: 'audio-output-error', message: `A carga do timbre falhou (${error.message}) e a recuperação do FluidSynth também falhou: ${recoveryError.message}` });
+    return false;
+  }
+}
+
 async function sendMidi(commandName, channel, ...args) {
   return command(`${commandName} ${channel} ${args.join(' ')}`);
 }
@@ -616,6 +805,20 @@ async function sendMidi(commandName, channel, ...args) {
 async function sendMidiBatch(commands) {
   if (!commands.length) return;
   return command(commands.join('\n'), 10000, commands.length);
+}
+
+async function restoreChannelAssignments(assignments) {
+  const failures = [];
+  for (const [channel, part] of assignments) {
+    try {
+      await loadSoundFont(channel, part.file, part.bank, part.program);
+    } catch (error) {
+      const failure = { channel, message: error.message };
+      failures.push(failure);
+      parentPort.postMessage({ type: 'error', operation: 'load-soundfont', channel, message: error.message });
+    }
+  }
+  return failures;
 }
 
 async function selectAudioDevice(target) {
@@ -651,13 +854,7 @@ async function selectAudioDevice(target) {
     await stopEngine();
     return;
   }
-  for (const [channel, part] of assignments) {
-    try {
-      await loadSoundFont(channel, part.file, part.bank, part.program);
-    } catch (error) {
-      parentPort.postMessage({ type: 'error', operation: 'load-soundfont', channel, message: error.message });
-    }
-  }
+  await restoreChannelAssignments(assignments);
   parentPort.postMessage({ type: 'midi-output-ready' });
 }
 
@@ -690,11 +887,9 @@ async function selectAudioBufferProfile(profile) {
   try {
     await startEngine(target, audioBufferSettings);
     audioDevice = target;
-    for (const [channel, part] of assignments) {
-      await loadSoundFont(channel, part.file, part.bank, part.program);
-    }
+    const restoreFailures = await restoreChannelAssignments(assignments);
     parentPort.postMessage({ type: 'midi-output-ready' });
-    parentPort.postMessage({ type: 'audio-buffer-applied', periodSize, periods });
+    parentPort.postMessage({ type: 'audio-buffer-applied', periodSize, periods, restoreFailures });
   } catch (error) {
     const failedMessage = error.message;
     audioBufferSettings = previousSettings;
@@ -705,11 +900,10 @@ async function selectAudioBufferProfile(profile) {
     try {
       await startEngine(target, previousSettings);
       audioDevice = target;
-      for (const [channel, part] of assignments) {
-        await loadSoundFont(channel, part.file, part.bank, part.program);
-      }
+      const restoreFailures = await restoreChannelAssignments(assignments);
       parentPort.postMessage({ type: 'midi-output-ready' });
       parentPort.postMessage({ type: 'audio-buffer-reverted', ...previousSettings,
+        restoreFailures,
         message: `Buffer ${periodSize} × ${periods} recusado: ${failedMessage}. Configuração anterior restaurada.` });
     } catch (restoreError) {
       lastAudioError = restoreError.message;
@@ -745,11 +939,9 @@ async function selectAudioCpuLayout(layoutId) {
     try {
       await startEngine(target, audioBufferSettings);
       audioDevice = target;
-      for (const [channel, part] of assignments) {
-        await loadSoundFont(channel, part.file, part.bank, part.program);
-      }
+      const restoreFailures = await restoreChannelAssignments(assignments);
       parentPort.postMessage({ type: 'midi-output-ready' });
-      parentPort.postMessage({ type: 'audio-cpu-layout-applied', layoutId });
+      parentPort.postMessage({ type: 'audio-cpu-layout-applied', layoutId, restoreFailures });
     } catch (error) {
       const failedMessage = error.message;
       audioCpuLayoutId = previousLayoutId;
@@ -760,11 +952,10 @@ async function selectAudioCpuLayout(layoutId) {
       try {
         await startEngine(target, audioBufferSettings);
         audioDevice = target;
-        for (const [channel, part] of assignments) {
-          await loadSoundFont(channel, part.file, part.bank, part.program);
-        }
+        const restoreFailures = await restoreChannelAssignments(assignments);
         parentPort.postMessage({ type: 'midi-output-ready' });
         parentPort.postMessage({ type: 'audio-cpu-layout-reverted', layoutId: previousLayoutId,
+          restoreFailures,
           failedLayoutId: layoutId, message: `Falha ao aplicar o perfil de CPU: ${failedMessage}. Perfil anterior restaurado.` });
       } catch (restoreError) {
         lastAudioError = restoreError.message;
@@ -809,35 +1000,49 @@ async function handleMessage(message) {
     }
     if (message.type === 'pause-audio-for-test') {
       const wasRunning = Boolean(fluidsynth && fluidsynth.exitCode === null);
-      audioTestAssignments = wasRunning
-        ? [...channelPresets.entries()].map(([channel, part]) => [channel, { ...part }])
-        : null;
+      const requestedAssignments = Array.isArray(message.assignments)
+        ? message.assignments
+          .filter(part => Number.isInteger(part?.channel) && part.channel >= 0 && part.channel < CHANNELS && typeof part.file === 'string' && part.file)
+          .map(part => [part.channel, { file: path.resolve(part.file), bank: Number(part.bank) || 0, program: Number(part.program) || 0 }])
+        : [];
+      const runningAssignments = [...channelPresets.entries()].map(([channel, part]) => [channel, { ...part }]);
+      audioTestAssignments = runningAssignments.length ? runningAssignments : requestedAssignments;
+      audioTestTarget = audioDevice || message.output || null;
       if (wasRunning) {
         parentPort.postMessage({ type: 'midi-output-disabled' });
         await stopEngine();
         soundFonts.clear();
         channelPresets.clear();
       }
-      parentPort.postMessage({ type: 'audio-test-paused', requestId: message.requestId, wasRunning });
+      parentPort.postMessage({
+        type: 'audio-test-paused', requestId: message.requestId, wasRunning,
+        shouldResume: Boolean(audioTestTarget), assignmentCount: audioTestAssignments.length
+      });
       return;
     }
     if (message.type === 'resume-audio-after-test') {
       try {
-        if (message.wasRunning) {
-          if (!audioDevice) throw new Error('A saída ALSA/PulseAudio anterior não está mais selecionada.');
+        const target = message.output || audioTestTarget || audioDevice;
+        if (message.shouldResume) {
+          if (!target) throw new Error('A saída ALSA/PulseAudio anterior não está mais selecionada.');
           const assignments = audioTestAssignments || [];
           soundFonts.clear();
           channelPresets.clear();
-          await startEngine(audioDevice);
-          for (const [channel, part] of assignments) {
-            await loadSoundFont(channel, part.file, part.bank, part.program);
-          }
+          await startEngine(target);
+          audioDevice = target;
+          const restoreFailures = await restoreChannelAssignments(assignments);
           parentPort.postMessage({ type: 'midi-output-ready' });
+          audioTestAssignments = null;
+          audioTestTarget = null;
+          parentPort.postMessage({ type: 'audio-test-resumed', requestId: message.requestId, restoreFailures });
+          return;
         }
         audioTestAssignments = null;
+        audioTestTarget = null;
         parentPort.postMessage({ type: 'audio-test-resumed', requestId: message.requestId });
       } catch (error) {
         audioTestAssignments = null;
+        audioTestTarget = null;
         lastAudioError = error.message;
         await stopEngine();
         parentPort.postMessage({ type: 'audio-test-resume-error', requestId: message.requestId, message: error.message });
@@ -875,6 +1080,53 @@ async function handleMessage(message) {
     }
     if (message.type === 'audio-cpu-layout') {
       await selectAudioCpuLayout(message.layoutId);
+      return;
+    }
+    if (message.type === 'master-gain') {
+      try {
+        while (latestMasterGainRequest !== null) {
+          const gainDb = latestMasterGainRequest;
+          latestMasterGainRequest = null;
+          if (!Number.isFinite(gainDb) || gainDb < -45 || gainDb > 5) throw new Error('Ganho mestre deve ficar entre -45 dB e +5 dB.');
+          const linearGain = Math.pow(10, gainDb / 20);
+          if (!fluidsynth || fluidsynth.exitCode !== null) {
+            synthMasterGain = linearGain;
+            parentPort.postMessage({ type: 'master-gain-pending', gainDb });
+            continue;
+          }
+          const response = await command(`gain ${linearGain}`);
+          // The stock CLI may be silent. Our piCore adapter must return the
+          // value read back from the live synth, even for sustained notes.
+          const readback = Number(response.match(/^gain:\s*(\S+)$/m)?.[1]);
+          const confirmed = Number.isFinite(readback) && Math.abs(readback - linearGain) <= linearGain * 1e-6;
+          if ((process.env.SAMNAT_PICORE === '1' && !confirmed) || /error:|unknown command/i.test(response)) {
+            reportAudioDiagnostic(`MASTER GAIN FAILED: db=${gainDb} response=${response.slice(-300) || '(empty)'}`);
+            throw new Error('Motor não confirmou o ganho.');
+          }
+          synthMasterGain = linearGain;
+          parentPort.postMessage({ type: 'master-gain-applied', gainDb, confirmed });
+        }
+      } finally {
+        masterGainDrainQueued = false;
+        if (latestMasterGainRequest !== null) requestMasterGain(latestMasterGainRequest);
+      }
+      return;
+    }
+    if (message.type === 'cleanup-unused-soundfonts') {
+      await unloadUnusedSoundFonts();
+      return;
+    }
+    if (message.type === 'active-note-route') {
+      const key = String(message.key || '');
+      if (message.active && key) {
+        const channels = Array.isArray(message.channels)
+          ? [...new Set(message.channels.filter(channel => Number.isInteger(channel) && channel >= 0 && channel < CHANNELS))]
+          : [];
+        if (channels.length) activeExternalNotes.set(key, channels);
+      } else if (key) {
+        activeExternalNotes.delete(key);
+        await unloadUnusedSoundFonts();
+      }
       return;
     }
     if (message.type === 'load-soundfont') {
@@ -935,6 +1187,7 @@ async function handleMessage(message) {
       }
       await sendMidiBatch(commands);
       dispatched.forEach(event => parentPort.postMessage(event));
+      if (message.events.some(event => event.type === 'note-off')) await unloadUnusedSoundFonts();
       return;
     }
     if (message.type === 'all-notes-off' && fluidsynth) {
@@ -1047,6 +1300,10 @@ async function handleMessage(message) {
       channelPresets.clear();
       activeKeyboardNotes.clear();
       activeMidiNotes.clear();
+      activeExternalNotes.clear();
+      retiredSoundFonts.clear();
+      if (soundFontCleanupTimer) clearTimeout(soundFontCleanupTimer);
+      soundFontCleanupTimer = null;
       fileMidiSoundFontId = null;
       if (fluidsynth) await stopFileMidi();
       for (let channel = 0; channel < CHANNELS; channel++) {
@@ -1106,6 +1363,12 @@ function enqueueMessage(message) {
     parentPort.postMessage({ type: 'error', operation: message.type, channel: message.channel, requestId: message.requestId, message: error.message });
   });
 }
+function requestMasterGain(value) {
+  latestMasterGainRequest = Number(value);
+  if (masterGainDrainQueued) return;
+  masterGainDrainQueued = true;
+  enqueueMessage({ type: 'master-gain' });
+}
 function flushPendingNotes() {
   noteFlushScheduled = false;
   if (!pendingNotes.length) return;
@@ -1126,6 +1389,10 @@ function queueVolumeUpdate(message) {
   }, 16);
 }
 parentPort.on('message', message => {
+  if (message.type === 'master-gain') {
+    requestMasterGain(message.gainDb);
+    return;
+  }
   if (message.type === 'audio-buffer-profile') {
     requestAudioBufferProfile(message.profile);
     return;

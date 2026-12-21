@@ -32,6 +32,10 @@ static int median(const int *values, int count) {
 static int parse_calibration(const char *text, double *coefficients, int *rotation) {
     int count = 0;
     const char *cursor = text;
+    /* Calibration files written before the rotation= header were created at
+     * 90 degrees. Keeping that legacy origin lets a 270-degree display invert
+     * both output axes below, while new files carry their own explicit angle.
+     */
     int saved_rotation = 90;
     if (strncmp(cursor, "rotation=", 9) == 0) {
         char *end = NULL;
@@ -101,8 +105,8 @@ int main(int argc, char **argv) {
     int calibrationTouch = 0;
     double calibration[12] = {1, 0, 0, 0, 1, 0};
     int calibrationCount = 6;
-    int calibrationRotation = 90;
-    int displayRotation = parse_rotation(getenv("SAMNAT_DISPLAY_ROTATION"), 90);
+    int displayRotation = parse_rotation(getenv("SAMNAT_DISPLAY_ROTATION"), 270);
+    int calibrationRotation = displayRotation;
     int invertCalibration;
     const char *matrix = getenv("SAMNAT_TOUCH_MATRIX");
     if (matrix && (calibrationCount = parse_calibration(matrix, calibration, &calibrationRotation)) == 0) {

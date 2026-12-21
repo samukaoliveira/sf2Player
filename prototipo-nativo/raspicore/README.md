@@ -11,6 +11,54 @@ FluidSynth, ALSA userspace, ferramentas de teste e fontes tipográficas. Os SF2
 ficam fora da extensão, em `tce/samnat-synth-data/soundfonts`, para persistirem
 sem fazer parte do sistema em RAM.
 
+## Buscar atualizações no pendrive sem remover o microSD
+
+O atualizador compara o pacote `SamNatSynth.tcz` do pendrive com a versão
+instalada no cartão. Quando houver um pacote novo, prepare o pendrive no
+Ubuntu. Abra sua partição `piCore64_TCE` e execute, na pasta
+`prototipo-nativo`,
+
+```bash
+./raspicore/package-picore-fast.sh
+sudo ./raspicore/update-picore-usb.sh
+```
+
+Os comandos reaproveitam o runtime ARM64, atualizam o pacote do Synth no
+pendrive e conferem a cópia. Não gravam a imagem nem copiam os SF2 de novo.
+
+Na primeira instalação do atualizador, inicie uma vez pelo pendrive com o slot
+do microSD vazio. Quando o Synth abrir, insira o cartão e use
+**Configurações → Verificar atualizações**. Depois dessa instalação inicial,
+as próximas verificações podem ser feitas durante uma sessão iniciada pelo
+microSD.
+
+1. Com o Synth iniciado pelo microSD, conecte o pendrive instalador.
+2. Abra **Configurações → Verificar atualizações**. A ferramenta lê o pacote
+   do pendrive e compara sua soma MD5 com a instalada no cartão.
+3. Se encontrar uma versão diferente, toque em **Atualizar** e mantenha o
+   pendrive conectado até aparecer **Aplicativo atualizado**. Se as versões
+   forem iguais, a tela informa que o Synth já está atualizado.
+4. Reinicie pelo menu de energia para carregar a versão nova.
+
+A atualização verifica a identidade do cartão, a tabela criada pelo instalador,
+o volume `piCore64_SD` e os arquivos do SamNat. Monta o pendrive para leitura,
+confere a extensão antes da troca e guarda a versão anterior em
+`tce/optional/SamNatSynth.tcz.previous`, com os arquivos `.dep.previous` e
+`.md5.txt.previous`. O boot, a orientação, a calibração, os timbres, as cenas
+e as preferências ficam como estavam.
+
+## Tela de 480 × 320
+
+O topo mostra o logo, o nome **SAMNAT Synth** e o indicador que pisca em verde
+com as notas MIDI. Os botões ficam na base. A cena de fábrica e as novas cenas
+começam com três partes. Use **+** para incluir a quarta. Cenas personalizadas
+com quatro partes continuam disponíveis. As barras de rolagem usam 2,5 vezes
+a espessura do tema do Qt.
+
+Por padrão o DATA do Carbon (CC 10) não muda os seletores. O toque continua
+ativo. Para reativar a navegação MIDI, inicie o aplicativo com a variável
+`SAMNAT_MIDI_SELECT_NAV=1`.
+
 ## Pendrive com instalador para o microSD
 
 Para a versão otimizada do Pi 3B+, use a imagem

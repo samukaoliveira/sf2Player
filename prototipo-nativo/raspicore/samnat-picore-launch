@@ -125,7 +125,10 @@ for candidate in /mnt/mmcblk0p1/config.txt /mnt/sda1/config.txt /mnt/sdb1/config
 	[ -f "$candidate" ] && BOOT_CONFIG=$candidate
 done
 export SAMNAT_DISPLAY_BOOT_CONFIG="$BOOT_CONFIG"
-DISPLAY_ROTATION=90
+# The packaged Pi 3B+ image rotates the tft35a to 270°. During normal piCore
+# startup the FAT boot partition is usually not mounted, so this is the safe
+# default. A readable config.txt below still overrides it.
+DISPLAY_ROTATION=270
 if [ -n "$BOOT_CONFIG" ] && [ -r "$BOOT_CONFIG" ]; then
 	if grep -Eq '^[[:space:]]*dtoverlay=(piscreen|tft35a)(,|:)[^#]*rotate=270([,:[:space:]#]|$)' "$BOOT_CONFIG"; then
 		DISPLAY_ROTATION=270

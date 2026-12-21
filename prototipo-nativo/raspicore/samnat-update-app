@@ -1,0 +1,55 @@
+#!/bin/sh
+# Shared by Ubuntu (release -> USB) and the USB installer (USB -> microSD).
+# Only replace the three files belonging to the SamNat extension.
+set -eu
+src=$1
+tce=$2/tce
+dest=$tce/optional
+pkg=SamNatSynth.tcz
+
+echo '12 Conferindo o aplicativo'
+for dir in "$tce" "$dest" "$tce/samnat-synth-data"; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+done
+[ -f "$tce/onboot.lst" ] && [ ! -L "$tce/onboot.lst" ] || exit 1
+grep -Fxq "$pkg" "$tce/onboot.lst"
+for name in "$pkg" "$pkg.dep" "$pkg.md5.txt"; do
+    [ -s "$src/$name" ] && [ -f "$src/$name" ] && [ ! -L "$src/$name" ] || exit 1
+    [ -f "$dest/$name" ] && [ ! -L "$dest/$name" ] || exit 1
+    [ ! -d "$dest/$name.previous" ] && [ ! -L "$dest/$name.previous" ] || exit 1
+done
+verify_package() (
+    cd "$1"
+    md5sum "$pkg" | cmp - "$pkg.md5.txt"
+)
+verify_package "$src"
+stage=$(mktemp -d "$dest/.samnat-update.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+echo '30 Copiando o aplicativo'
+for name in "$pkg" "$pkg.dep" "$pkg.md5.txt"; do
+    cp "$src/$name" "$stage/$name"
+    chmod 0644 "$stage/$name"
+done
+echo '65 Conferindo a cópia'
+verify_package "$stage"
+cmp "$src/$pkg.md5.txt" "$stage/$pkg.md5.txt"
+cmp "$src/$pkg.dep" "$stage/$pkg.dep"
+if cmp -s "$stage/$pkg" "$dest/$pkg" && cmp -s "$stage/$pkg.dep" "$dest/$pkg.dep" &&
+   cmp -s "$stage/$pkg.md5.txt" "$dest/$pkg.md5.txt"; then
+    echo '95 O aplicativo já está atualizado'
+    exit 0
+fi
+
+# Hard links keep one rollback copy without copying the old TCZ again.
+echo '80 Guardando a versão anterior'
+for name in "$pkg" "$pkg.dep" "$pkg.md5.txt"; do
+    if [ "$dest/$name" -ef "$dest/$name.previous" ]; then continue; fi
+    ln "$dest/$name" "$stage/$name.previous"
+    mv -f "$stage/$name.previous" "$dest/$name.previous"
+done
+sync
+echo '90 Finalizando a atualização'
+for name in "$pkg.dep" "$pkg.md5.txt" "$pkg"; do
+    mv -f "$stage/$name" "$dest/$name"
+done
+sync

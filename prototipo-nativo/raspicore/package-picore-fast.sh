@@ -53,9 +53,11 @@ install -m 0644 "$project/src/"{index.js,audio-worker.cjs,touch-calibration.cjs,
 cp -a "$project/src/icons/." "$dist/icons/"
 install -m 0755 "$here/samnat-picore-launch" "$work/root/usr/local/bin/"
 install -m 0755 "$here/samnat-picore-volume" "$work/root/usr/local/bin/samnat-volume"
+aarch64-linux-gnu-gcc -static -Os -Wall -Wextra -s "$here/samnat-touch-mouse.c" \
+    -o "$work/root/usr/local/bin/samnat-touch-mouse"
 aarch64-linux-gnu-gcc -static -Os -Wall -Wextra -s "$here/samnat-install-sd.c" \
     -o "$work/root/usr/local/bin/samnat-install-sd"
-install -m 0755 "$here/samnat-sd-files" "$work/root/usr/local/bin/"
+install -m 0755 "$here/samnat-sd-files" "$here/samnat-update-app" "$work/root/usr/local/bin/"
 test -x "$work/root/usr/local/tce.installed/SamNatSynth"
 # piCore 6.1.68 provides zlib but no SquashFS LZ4/Zstd decompressor.
 mksquashfs "$work/root" "$work/SamNatSynth.tcz" -noappend -all-root -no-xattrs \

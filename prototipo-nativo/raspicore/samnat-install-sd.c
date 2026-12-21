@@ -1,7 +1,9 @@
 // piCore 14.1 / Pi 3B+. The sole writable physical device is the built-in SD slot.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <mntent.h>
 #include <sys/mount.h>
 #include <linux/fs.h>
@@ -22,13 +24,17 @@
 #define SYS "/sys/block/mmcblk0/"
 #define MEDIA "samnat-synth-data/sd-boot.fat"
 #define SCRIPT "/usr/local/bin/samnat-sd-files"
+#define UPDATE_SCRIPT "/usr/local/bin/samnat-update-app"
 
 static char target[] = "/tmp/samnat-sd-XXXXXX";
-static int mounted, created;
+static char usb_target[] = "/tmp/samnat-usb-XXXXXX";
+static int mounted, created, usb_mounted, usb_created;
 
 static void cleanup(void) {
     if (mounted) umount2(target, MNT_DETACH);
     if (created) rmdir(target);
+    if (usb_mounted) umount2(usb_target, MNT_DETACH);
+    if (usb_created) rmdir(usb_target);
 }
 
 static void fail(const char *message) {
@@ -170,13 +176,332 @@ static void partition(unsigned char *p, int type, uint32_t start, uint32_t count
 
 static unsigned char buffer[MIB], check[MIB];
 
-static void publish_boot(int card, int boot, uint64_t bytes) {
-    unsigned char mbr[512] = {0};
+static void make_mbr(unsigned char mbr[512], uint64_t bytes) {
     partition(mbr + 446, 0x0c, 8192, 131072);
     partition(mbr + 462, 0x83, 139264, bytes / 512 - 139264);
     memcpy(mbr + 440, "SNSD", 4);
     mbr[510] = 0x55;
     mbr[511] = 0xaa;
+}
+
+// Only update media laid out by this installer. Check the exact partitions
+// before using DATA_OFFSET, then the ext4 superblock magic and volume name.
+static void require_samnat_card(int card, uint64_t bytes) {
+    unsigned char expected[512] = {0}, actual[512], sb[1024];
+    make_mbr(expected, bytes);
+    transfer(card, actual, sizeof actual, 0, 0);
+    transfer(card, sb, sizeof sb, DATA_OFFSET + 1024, 0);
+    if (memcmp(actual + 440, expected + 440, 72) ||
+        sb[0x38] != 0x53 || sb[0x39] != 0xef ||
+        memcmp(sb + 0x78, "piCore64_SD", sizeof "piCore64_SD"))
+        fail("Insira o microSD já instalado pelo SamNat. O cartão não foi alterado.");
+}
+
+static int active_tce(char tce[PATH_MAX], char root[PATH_MAX]) {
+    char resolved[PATH_MAX];
+    if (!realpath("/etc/sysconfig/tcedir", resolved)) return 0;
+    size_t len = strlen(resolved);
+    if (len < 5 || strcmp(resolved + len - 4, "/tce")) return 0;
+    if (len >= PATH_MAX) return 0;
+    strcpy(tce, resolved);
+    strcpy(root, resolved);
+    root[len - 4] = 0;
+    return 1;
+}
+
+static int usb_device(const char *tce, char *partition, size_t size) {
+    char sys[PATH_MAX], resolved[PATH_MAX], dev[32];
+    struct stat block, dir;
+    int end = 0;
+    char letter;
+    if (sscanf(tce, "/mnt/sd%c2/tce%n", &letter, &end) != 1 || !end || tce[end] ||
+        letter < 'a' || letter > 'z') return 0;
+    snprintf(dev, sizeof dev, "/dev/sd%c2", letter);
+    snprintf(sys, sizeof sys, "/sys/block/sd%c/device", letter);
+    if (!realpath(sys, resolved) || !strstr(resolved, "/usb") ||
+        stat(dev, &block) || !S_ISBLK(block.st_mode) ||
+        stat(tce, &dir) || dir.st_dev != block.st_rdev) return 0;
+    if (strlen(dev) >= size) return 0;
+    strcpy(partition, dev);
+    return 1;
+}
+
+static int has_regular_file(const char *path) {
+    struct stat st;
+    return !lstat(path, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+static int valid_usb_tce(const char *root) {
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof path, "%s/tce/samnat-synth-data/sd-boot.fat", root) >= (int)sizeof path ||
+        !has_regular_file(path)) return 0;
+    if (snprintf(path, sizeof path, "%s/tce/onboot.lst", root) >= (int)sizeof path ||
+        !has_regular_file(path)) return 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[256];
+    int found = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "SamNatSynth.tcz")) found = 1;
+    }
+    fclose(f);
+    if (!found) return 0;
+    if (snprintf(path, sizeof path, "%s/tce/optional/SamNatSynth.tcz", root) >= (int)sizeof path ||
+        !has_regular_file(path)) return 0;
+    return 1;
+}
+
+static int already_mounted(const char *device, char root[PATH_MAX]) {
+    FILE *mounts = setmntent("/proc/mounts", "r");
+    if (!mounts) return 0;
+    struct mntent *entry;
+    int found = 0;
+    while ((entry = getmntent(mounts))) {
+        if (!strcmp(entry->mnt_fsname, device) && !strcmp(entry->mnt_type, "ext4")) {
+            if (strlen(entry->mnt_dir) + 1 < PATH_MAX) {
+                strcpy(root, entry->mnt_dir);
+                found = 1;
+            }
+            break;
+        }
+    }
+    endmntent(mounts);
+    return found;
+}
+
+static int connected_usb_root(char root[PATH_MAX]) {
+    char active[PATH_MAX], active_root[PATH_MAX], device[64];
+    if (active_tce(active, active_root) && usb_device(active, device, sizeof device) &&
+        valid_usb_tce(active_root)) {
+        strcpy(root, active_root);
+        return 1;
+    }
+
+    DIR *blocks = opendir("/sys/block");
+    if (!blocks) fail("Não foi possível procurar o pendrive USB.");
+    struct dirent *entry;
+    int matches = 0;
+    char selected[PATH_MAX] = {0};
+    while ((entry = readdir(blocks))) {
+        if (strncmp(entry->d_name, "sd", 2) || entry->d_name[2] < 'a' ||
+            entry->d_name[2] > 'z' || entry->d_name[3]) continue;
+        char sys[PATH_MAX], resolved[PATH_MAX], partition[PATH_MAX], node[64];
+        if (snprintf(sys, sizeof sys, "/sys/block/%s/device", entry->d_name) >= (int)sizeof sys ||
+            !realpath(sys, resolved) || !strstr(resolved, "/usb")) continue;
+        if (snprintf(partition, sizeof partition, "/sys/block/%s/%s2", entry->d_name, entry->d_name) >=
+            (int)sizeof partition || access(partition, F_OK)) continue;
+        if (snprintf(node, sizeof node, "/dev/%s2", entry->d_name) >= (int)sizeof node) continue;
+        struct stat block;
+        if (stat(node, &block) || !S_ISBLK(block.st_mode)) continue;
+        char candidate[PATH_MAX];
+        int owned = 0;
+        if (!already_mounted(node, candidate)) {
+            char fresh[] = "/tmp/samnat-usb-XXXXXX";
+            if (!mkdtemp(fresh)) {
+                closedir(blocks);
+                fail("Não foi possível preparar a leitura do pendrive.");
+            }
+            if (mount(node, fresh, "ext4", MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL)) {
+                rmdir(fresh);
+                continue;
+            }
+            owned = 1;
+            strcpy(candidate, fresh);
+        }
+        if (!valid_usb_tce(candidate)) {
+            if (owned) {
+                umount2(candidate, 0);
+                rmdir(candidate);
+            }
+            continue;
+        }
+        if (++matches > 1) {
+            if (owned) {
+                umount2(candidate, 0);
+                rmdir(candidate);
+            }
+            closedir(blocks);
+            fail("Conecte apenas um pendrive instalador do SamNat.");
+        }
+        if (owned) {
+            strcpy(usb_target, candidate);
+            usb_mounted = usb_created = 1;
+        }
+        strcpy(selected, candidate);
+    }
+    closedir(blocks);
+    if (!matches) fail("Conecte o pendrive instalador do SamNat para buscar atualizações.");
+    strcpy(root, selected);
+    return 1;
+}
+
+static int package_digest(const char *tce, char digest[33]) {
+    char path[PATH_MAX], package[PATH_MAX];
+    if (snprintf(path, sizeof path, "%s/optional/SamNatSynth.tcz.md5.txt", tce) >= (int)sizeof path ||
+        snprintf(package, sizeof package, "%s/optional/SamNatSynth.tcz", tce) >= (int)sizeof package ||
+        !has_regular_file(path) || !has_regular_file(package)) return 0;
+    FILE *file = fopen(path, "r");
+    if (!file) return 0;
+    char line[128], name[80];
+    int ok = fgets(line, sizeof line, file) != NULL;
+    fclose(file);
+    if (!ok || strlen(line) < 34 || line[32] != ' ' ||
+        sscanf(line + 34, "%79s", name) != 1 || strcmp(name, "SamNatSynth.tcz")) return 0;
+    for (int i = 0; i < 32; i++)
+        if (!((line[i] >= '0' && line[i] <= '9') ||
+              (line[i] >= 'a' && line[i] <= 'f') ||
+              (line[i] >= 'A' && line[i] <= 'F'))) return 0;
+    memcpy(digest, line, 32);
+    digest[32] = 0;
+    return 1;
+}
+
+static void connected_update(const char *expected_token, int probe) {
+    char tce[PATH_MAX], active_root[PATH_MAX], source_root[PATH_MAX];
+    char active_device[64], token[96], usb_digest[33], installed_digest[33];
+    uint64_t bytes;
+    atexit(cleanup);
+    int usb_boot, card = connect_card(0, 0, token, &bytes);
+    require_samnat_card(card, bytes);
+    if (expected_token && strcmp(expected_token, token)) {
+        close(card);
+        fail("O microSD mudou. Faça a busca novamente.");
+    }
+    if (!active_tce(tce, active_root)) {
+        close(card);
+        fail("Não encontrei a pasta persistente TCE do piCore.");
+    }
+    usb_boot = usb_device(tce, active_device, sizeof active_device);
+    if (usb_boot) {
+        if (!valid_usb_tce(active_root)) {
+            close(card);
+            fail("O pendrive ativo não contém a extensão do SamNat.");
+        }
+        strcpy(source_root, active_root);
+    } else {
+        if (strcmp(tce, "/mnt/mmcblk0p2/tce") || strcmp(active_root, "/mnt/mmcblk0p2")) {
+            close(card);
+            fail("A origem precisa ser o instalador USB ou o microSD do SamNat.");
+        }
+        struct stat block, dir;
+        if (stat("/dev/mmcblk0p2", &block) || !S_ISBLK(block.st_mode) ||
+            stat(tce, &dir) || dir.st_dev != block.st_rdev) {
+            close(card);
+            fail("A pasta TCE atual não pertence ao microSD do SamNat.");
+        }
+        connected_usb_root(source_root);
+    }
+
+    char source_tce[PATH_MAX], destination_tce[PATH_MAX];
+    if (snprintf(source_tce, sizeof source_tce, "%s/tce", source_root) >= (int)sizeof source_tce) {
+        close(card);
+        fail("Caminho do pendrive inválido.");
+    }
+    if (!package_digest(source_tce, usb_digest)) {
+        close(card);
+        fail("O pacote do pendrive está incompleto ou sem MD5 válido.");
+    }
+
+    int data = -1;
+    if (usb_boot) {
+        if (!mkdtemp(target)) {
+            close(card);
+            fail("Sem espaço na memória temporária.");
+        }
+        created = 1;
+        char loop[64];
+        data = map_data(card, bytes, loop);
+        if (mount(loop, target, "ext4", MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL)) {
+            close(data);
+            close(card);
+            fail("Não foi possível ler os dados atuais do microSD.");
+        }
+        mounted = 1;
+        if (snprintf(destination_tce, sizeof destination_tce, "%s/tce", target) >=
+            (int)sizeof destination_tce) {
+            close(data);
+            close(card);
+            fail("Caminho do microSD inválido.");
+        }
+    } else {
+        strcpy(destination_tce, tce);
+    }
+    if (!package_digest(destination_tce, installed_digest)) {
+        close(card);
+        fail("O microSD não contém o pacote SamNat instalado.");
+    }
+    if (probe) {
+        printf("%s %llu %s %s\n", token, bytes / MIB, installed_digest, usb_digest);
+        if (data >= 0) close(data);
+        close(card);
+        return;
+    }
+    if (usb_boot) {
+        if (umount(target)) {
+            close(data);
+            close(card);
+            fail("Não foi possível fechar a leitura do microSD.");
+        }
+        mounted = 0;
+        if (data >= 0) close(data);
+        puts("6 Preparando o microSD");
+        unmount_sd_partitions();
+        close(card);
+        uint64_t locked_bytes;
+        char locked_token[96], loop[64];
+        card = connect_card(1, 1, locked_token, &locked_bytes);
+        if (strcmp(locked_token, token) || locked_bytes != bytes) {
+            close(card);
+            fail("O cartão mudou durante a preparação. Faça a busca novamente.");
+        }
+        data = map_data(card, bytes, loop);
+        if (mount(loop, target, "ext4", MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL)) {
+            close(data);
+            close(card);
+            fail("Não foi possível abrir os dados do microSD.");
+        }
+        mounted = 1;
+        char source_optional[PATH_MAX];
+        if (snprintf(source_optional, sizeof source_optional, "%s/tce/optional", source_root) >=
+            (int)sizeof source_optional) fail("Caminho do pendrive inválido.");
+        run((char *[]){"/bin/sh", UPDATE_SCRIPT, source_optional, target, NULL},
+            "Falha ao atualizar o aplicativo. Confira o espaço e os arquivos.");
+        if (umount(target)) fail("Falha ao sincronizar os dados do microSD.");
+        mounted = 0;
+        if (fsync(data) || fsync(card)) fail("Falha ao gravar a atualização.");
+        close(data);
+        close(card);
+    } else {
+        char source_optional[PATH_MAX];
+        if (snprintf(source_optional, sizeof source_optional, "%s/tce/optional", source_root) >=
+            (int)sizeof source_optional) fail("Caminho do pendrive inválido.");
+        run((char *[]){"/bin/sh", UPDATE_SCRIPT, source_optional, active_root, NULL},
+            "Falha ao atualizar o aplicativo. Confira o espaço e os arquivos.");
+        close(card);
+    }
+    puts("100 Aplicativo atualizado");
+}
+
+static void update_app(int card, uint64_t bytes) {
+    char loop[64];
+    require_samnat_card(card, bytes);
+    int data = map_data(card, bytes, loop);
+    if (mount(loop, target, "ext4", MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL))
+        fail("Não foi possível abrir os dados do SamNat no microSD.");
+    mounted = 1;
+    run((char *[]){"/bin/sh", UPDATE_SCRIPT, "optional", target, NULL},
+        "Falha ao atualizar o aplicativo. Confira o espaço e os arquivos do SamNat.");
+    if (umount(target)) fail("Falha ao desmontar o microSD após a atualização.");
+    mounted = 0;
+    if (fsync(data) || fsync(card)) fail("Falha ao sincronizar a atualização.");
+    close(data);
+    puts("100 Aplicativo atualizado");
+}
+
+static void publish_boot(int card, int boot, uint64_t bytes) {
+    unsigned char mbr[512] = {0};
+    make_mbr(mbr, bytes);
     for (int i = 0; i < 64; i++) {
         transfer(boot, buffer, MIB, i * MIB, 0);
         transfer(card, buffer, MIB, (4 + i) * MIB, 1);
@@ -194,20 +519,36 @@ static void publish_boot(int card, int boot, uint64_t bytes) {
 }
 
 int main(int argc, char **argv) {
-    int probe = argc == 2 && !strcmp(argv[1], "--probe");
-    if (!probe && !(argc == 3 && !strcmp(argv[1], "--install"))) return 2;
+    int connected_probe = argc == 2 && !strcmp(argv[1], "--check-connected-update");
+    int connected_apply = argc == 3 && !strcmp(argv[1], "--apply-connected-update");
+    if (connected_probe || connected_apply) {
+        if (geteuid()) fail("O atualizador precisa ser iniciado pelo sistema do SamNat.");
+        clearenv();
+        setenv("PATH", "/usr/sbin:/sbin:/bin:/usr/bin", 1);
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        connected_update(connected_apply ? argv[2] : NULL, connected_probe);
+        return 0;
+    }
+    int update = (argc == 2 && !strcmp(argv[1], "--probe-update")) ||
+                 (argc == 3 && !strcmp(argv[1], "--update"));
+    int probe = argc == 2 && (update || !strcmp(argv[1], "--probe"));
+    if (!update && !probe && !(argc == 3 && !strcmp(argv[1], "--install"))) return 2;
     if (geteuid()) fail("O instalador precisa ser iniciado pelo sistema do SamNat.");
     clearenv();
     setenv("PATH", "/usr/sbin:/sbin:/bin:/usr/bin", 1);
     setvbuf(stdout, NULL, _IOLBF, 0);
     require_usb();
-    struct stat image;
-    int boot = open(MEDIA, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (boot < 0 || fstat(boot, &image) || !S_ISREG(image.st_mode) || image.st_size != 64 * MIB)
-        fail("Arquivo de instalação ausente no pendrive.");
+    int boot = -1;
+    if (!update) {
+        struct stat image;
+        boot = open(MEDIA, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (boot < 0 || fstat(boot, &image) || !S_ISREG(image.st_mode) || image.st_size != 64 * MIB)
+            fail("Arquivo de instalação ausente no pendrive.");
+    }
     uint64_t bytes;
     char token[96], loop[64];
-    int card = connect_card(!probe, 0, token, &bytes);
+    int card = connect_card(0, 0, token, &bytes);
+    if (update) require_samnat_card(card, bytes);
     if (probe) {
         printf("%s %llu\n", token, bytes / MIB);
         close(card);
@@ -217,8 +558,10 @@ int main(int argc, char **argv) {
     if (!mkdtemp(target)) fail("Sem espaço na memória temporária.");
     created = 1;
     atexit(cleanup);
-    puts("3 Conferindo o pendrive");
-    run((char *[]){"/bin/sh", SCRIPT, "check", NULL}, "Confira os arquivos do pendrive.");
+    if (!update) {
+        puts("3 Conferindo o pendrive");
+        run((char *[]){"/bin/sh", SCRIPT, "check", NULL}, "Confira os arquivos do pendrive.");
+    }
     puts("6 Desmontando as partições atuais do microSD");
     unmount_sd_partitions();
     close(card);
@@ -227,6 +570,11 @@ int main(int argc, char **argv) {
     card = connect_card(1, 1, locked_token, &locked_bytes);
     if (strcmp(locked_token, token) || locked_bytes != bytes)
         fail("O cartão mudou durante a preparação. Abra o instalador novamente.");
+    if (update) {
+        update_app(card, bytes);
+        close(card);
+        return 0;
+    }
     int data = map_data(card, bytes, loop);
     puts("8 Preparando o microSD");
     // Erase the old MBR, FAT header and both GPT headers only after validation.
